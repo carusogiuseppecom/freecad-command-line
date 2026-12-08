@@ -8,6 +8,7 @@ ALIASES = {
     "L": "LINE", "LINE": "LINE",
     "C": "CIRCLE", "CIRCLE": "CIRCLE",
     "REC": "RECTANG", "RECTANG": "RECTANG", "RECTANGLE": "RECTANG",
+    "RECREG": "RECREG",
     "BOX": "BOX",
     "SPHERE": "SPHERE", "SFERA": "SPHERE",
 }
@@ -71,17 +72,20 @@ class Drawing:
         self.points = []
         self.diameter = False
         self.sides = []
-        self.project_to_xy = command not in ("BOX", "SPHERE")
+        self.project_to_xy = command not in ("BOX", "SPHERE", "RECREG")
         self.box_axes = BOX_AXES["XY"]
         self.preferred_normal = 2
-        self.box_plane_locked = False
+        self.box_plane_locked = command == "RECREG"
 
     @property
     def side_labels(self):
-        if self.command == "BOX":
+        if self.command in ("BOX", "RECREG"):
             a, b, normal = self.box_axes
+            labels = ("Lato " + "XYZ"[a], "Lato " + "XYZ"[b])
+            if self.command == "RECREG":
+                return labels
             height = "Altezza Z" if normal == 2 else "Profondità " + "XYZ"[normal]
-            return ("Lato " + "XYZ"[a], "Lato " + "XYZ"[b], height)
+            return (*labels, height)
         return SIDE_LABELS.get(self.command, ())
 
     def lock_box_plane(self):
@@ -114,6 +118,9 @@ class Drawing:
             return f"LINE · Punto successivo ({options})"
         if self.side_labels:
             if not self.points:
+                if self.command == "RECREG":
+                    plane = "".join("XYZ"[i] for i in self.box_axes[:2])
+                    return f"RECREG · Piano {plane} · Primo angolo oppure XY/XZ/YZ per scegliere il piano"
                 return f"{self.command} · Primo angolo"
             if self.command == "BOX":
                 plane = "".join("XYZ"[i] for i in self.box_axes[:2])
@@ -130,7 +137,8 @@ class Drawing:
 
     def feed(self, text):
         """Advance the command. Return True when it has finished."""
-        if self.command == "BOX" and text.upper() in ("XY", "YX", "XZ", "ZX", "YZ", "ZY"):
+        choose_plane = self.command == "BOX" or (self.command == "RECREG" and not self.points)
+        if choose_plane and text.upper() in ("XY", "YX", "XZ", "ZX", "YZ", "ZY"):
             self.box_axes = BOX_AXES["".join(sorted(text.upper()))]
             self.lock_box_plane()
             return False
@@ -156,7 +164,19 @@ class Drawing:
                 return True
         if not text:
             return False
-        point = coordinates(text, self.last_point, allow_z=not self.project_to_xy)
+        if self.command == "RECREG" and text.count(",") < 2:
+            # Two coordinates are local to the selected plane. A full X,Y,Z
+            # triple sets the elevation of the first corner in world space.
+            a, b, normal = self.box_axes
+            base = self.last_point
+            local = App.Vector(base[a], base[b], 0) if base is not None else None
+            point2d = coordinates(text, local)
+            values = [0.0, 0.0, 0.0]
+            values[a], values[b] = point2d.x, point2d.y
+            values[normal] = base[normal] if base is not None else 0
+            point = App.Vector(*values)
+        else:
+            point = coordinates(text, self.last_point, allow_z=not self.project_to_xy)
         if self.command == "BOX":
             if self.last_point is None:
                 self.preferred_normal = 2
@@ -187,7 +207,7 @@ class Drawing:
 
     def cursor_dimensions(self, point):
         delta = point - self.last_point
-        if self.command == "BOX":
+        if self.command in ("BOX", "RECREG"):
             axes = self.box_axes if len(self.sides) == 2 else self.box_axes[:2]
             return [*self.sides, *(delta[i] for i in axes[len(self.sides):])]
         values = [delta.x, delta.y, delta.z][:len(self.side_labels)]
@@ -206,12 +226,14 @@ class Drawing:
         corner = start + App.Vector(min(dx, 0), min(dy, 0), min(dz, 0))
         if self.command == "RECTANG":
             self._create(Draft.make_rectangle, abs(dx), abs(dy), placement=self._placement(corner), face=False)
+        elif self.command == "RECREG":
+            self._create(self._rectangular_region, corner, values)
         else:
             self._create(self._primitive, "Box", corner, Length=abs(dx), Width=abs(dy), Height=abs(dz))
         return True
 
     def extents(self, values):
-        if self.command == "BOX":
+        if self.command in ("BOX", "RECREG"):
             delta = [0.0, 0.0, 0.0]
             for axis, value in zip(self.box_axes, values):
                 delta[axis] = value
@@ -232,11 +254,13 @@ class Drawing:
 
     def preview_dimensions(self, values):
         start = self.last_point
-        if self.command == "BOX":
+        if self.command in ("BOX", "RECREG"):
             a = App.Vector(*self.extents([values[0], 0]))
             b = App.Vector(*self.extents([0, values[1]]))
-            c = App.Vector(*self.extents([0, 0, values[2] if len(values) == 3 else 0]))
             base = (start, start + a, start + a + b, start + b)
+            if len(values) == 2:
+                return (*base, start)
+            c = App.Vector(*self.extents([0, 0, values[2]]))
             if c.Length <= TOLERANCE:
                 return (*base, start)
             lid = [corner + c for corner in base]
@@ -252,6 +276,14 @@ class Drawing:
             self._create(self._primitive, "Sphere", self.last_point, Radius=radius)
         else:
             self._create(Draft.make_circle, radius, placement=self._placement(self.last_point), face=False)
+
+    def _rectangular_region(self, corner, values):
+        x = App.Vector(*self.extents([1, 0]))
+        y = App.Vector(*self.extents([0, 1]))
+        region = self.document.addObject("Part::Plane", "Region")
+        region.Length, region.Width = abs(values[0]), abs(values[1])
+        region.Placement = App.Placement(corner, App.Rotation(x, y, x.cross(y), "XYZ"))
+        return region
 
     def _primitive(self, kind, corner, **dimensions):
         result = self.document.addObject("Part::" + kind, kind)

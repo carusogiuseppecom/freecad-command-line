@@ -1,9 +1,19 @@
 """Transient, unpickable geometry for interactive translation."""
 
 from pivy import coin
+import FreeCAD as App
 
 from .editing import get_objects
 from .view_styles import _model_root
+
+
+def parent_placement(obj):
+    if hasattr(obj, "getGlobalPlacement"):
+        return obj.getGlobalPlacement() * obj.Placement.inverse()
+    # App::Link exposes its local LinkPlacement and parent, but has no
+    # getGlobalPlacement method in FreeCAD 26.3.
+    parent = obj.getParentGeoFeatureGroup()
+    return parent.getGlobalPlacement() if parent is not None else App.Placement()
 
 
 class MovePreview:
@@ -24,8 +34,8 @@ class MovePreview:
         binding = coin.SoMaterialBinding()
         binding.value = coin.SoMaterialBinding.OVERALL
         binding.setOverride(True)
-        self.translation = coin.SoTranslation()
-        for node in (pick, material, binding, self.translation):
+        self.transform = coin.SoTransform()
+        for node in (pick, material, binding, self.transform):
             group.addChild(node)
 
         selected = set(names)
@@ -39,7 +49,7 @@ class MovePreview:
                 raise ValueError(f"{obj.Label} non ha una posizione modificabile.")
             # The view provider's graph includes its local placement. Reuse its
             # tessellation and apply only the missing parent transform.
-            container = obj.getGlobalPlacement() * obj.Placement.inverse()
+            container = parent_placement(obj)
             transform = coin.SoTransform()
             transform.translation.setValue(tuple(container.Base))
             transform.rotation.setValue(container.Rotation.Q)
@@ -53,8 +63,14 @@ class MovePreview:
     def update(self, delta):
         if self.scene is None:
             return
-        self.translation.translation.setValue(delta.x, delta.y, delta.z)
+        self.transform.translation.setValue(delta.x, delta.y, delta.z)
         self.switch.whichChild = 0 if delta.Length else coin.SO_SWITCH_NONE
+
+    def rotate(self, placement):
+        if self.scene is not None:
+            self.transform.translation.setValue(tuple(placement.Base))
+            self.transform.rotation.setValue(placement.Rotation.Q)
+            self.switch.whichChild = 0 if abs(placement.Rotation.Angle) > 1e-10 else coin.SO_SWITCH_NONE
 
     def close(self):
         if self.scene is not None:

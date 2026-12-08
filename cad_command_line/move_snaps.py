@@ -154,25 +154,29 @@ class MoveSnaps:
         self.winner_hit = None
         self.markers.show([])
 
-    def invalidate(self, obj):
-        if obj is None or obj.Document != self.document:
-            return
+    def invalidate_bounds(self):
         self.world_bounds = None
         self.recent_target = []
+
+    def invalidate(self, obj):
+        if not isinstance(obj, App.DocumentObject) or obj.Document != self.document:
+            return
+        self.invalidate_bounds()
         for cache in (self.cache, self.indexes):
             for key in list(cache):
                 if obj.Name in key[:3] or obj.Name in key[2].split("."):
                     del cache[key]
 
-    def slotCreatedObject(self, obj):
-        self.invalidate(getattr(obj, "Object", obj))
-
-    def slotDeletedObject(self, obj):
-        self.invalidate(getattr(obj, "Object", obj))
+    slotCreatedObject = slotDeletedObject = invalidate
 
     def slotChangedObject(self, obj, prop):
-        if prop in ("Shape", "Placement", "LinkPlacement", "LinkedObject", "Group", "Visibility", "Selectable"):
-            self.invalidate(getattr(obj, "Object", obj))
+        if isinstance(obj, App.DocumentObject):
+            if prop in ("Shape", "Placement", "LinkPlacement", "LinkedObject", "Group", "Visibility", "Selectable"):
+                self.invalidate(obj)
+        elif prop in ("Visibility", "Selectable"):
+            # A GUI observer also receives providers with no attached Object
+            # during setup/teardown. Only eligibility changes here, not geometry.
+            self.invalidate_bounds()
 
     def show_native(self, point, mode):
         if is_xray(self.view) and Gui.Snapper.isEnabled("Lock"):

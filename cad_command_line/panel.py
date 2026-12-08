@@ -4,18 +4,20 @@ import Part
 from PySide import QtCore, QtWidgets
 from pivy import coin
 
-from . import editing, fillet_radius, xray_draft
+from . import editing, fillet_radius, presspull, slicing, xray_draft
 from .box_dimensions import BoxDimensions
 from .drawing import ALIASES, TOLERANCE, Drawing, number
 from .dwg import DwgImport
 from .input_tools import DimensionInput, ortho_mode
 from .grid import COMMAND as GRID_COMMAND, grid_control, prepare_plane
-from .measure import MEASURE_PROMPT, OPTIONS, PointMeasure, measure_shapes, quick_measure
+from .measure import MEASURE_PROMPT, OPTIONS, MeasureView, PointMeasure, measure_shapes, quick_measure
 from .move_preview import MovePreview
 from .move_snaps import MoveSnaps
 from .navigation import VIEWER
+from .presspull_input import FacePreview, PressPullPoints
 from .regions import make_regions, shape_of
-from .selection_filter import SubselectionFilter
+from .rotate3d import RotateGizmo, RotatePoints, selection_names
+from .selection_filter import SubselectionFilter, selected_objects
 from .solids import extrude_regions, extrusion_profiles, fillet_edges, fillet_selection
 from .view_styles import is_xray
 
@@ -28,23 +30,31 @@ SNAP_COMMANDS = [
 MODELING_TOOLS = {
     "Profili e solidi": [
         ("REC", "Draft_Rectangle"),
+        ("RECREG", ":/icons/parametric/Part_Plane_Parametric.svg"),
         ("BOX", ":/icons/parametric/Part_Box_Parametric.svg"),
         ("SPHERE", ":/icons/parametric/Part_Sphere_Parametric.svg"),
         ("REGION", ":/icons/tools/Part_MakeFace.svg"), ("EXTRUDE", "Part_Extrude"),
+        ("PRESSPULL", "PartDesign_Pad"),
     ],
     "Modifica geometria": [
         ("FILLET", "Part_Fillet"), ("TRIM", "Draft_Trimex"), ("UNION", "Part_Fuse"),
-        ("SUBTRACT", "Part_Cut"), ("MOVE", "Draft_Move"), ("MIRROR", "Draft_Mirror"),
-        ("MIRROR3D", "Part_Mirror"),
+        ("SUBTRACT", "Part_Cut"), ("SLICE", "Part_SliceApart"),
+        ("MOVE", "Draft_Move"), ("MIRROR", "Draft_Mirror"),
+        ("MIRROR3D", "Part_Mirror"), ("3DROTATE", "Draft_Rotate"),
     ],
 }
 _panel = None
-BASE_PROMPT = "Comando · L, C, REC, BOX, SPHERE, REGION, EXTRUDE, FILLET, UNION, SUBTRACT, TRIM, MIRROR, MOVE, MEA, DWG"
+BASE_PROMPT = "Comando · L, C, REC, RECREG, BOX, SPHERE, REGION, EXTRUDE, PRESSPULL, FILLET, UNION, SUBTRACT, SLICE, TRIM, MIRROR, MOVE, 3DROTATE, MEA, DWG"
 HEIGHT_PROMPT = "EXTRUDE · Altezza in mm (negativa per il verso opposto)"
 SELECTION_PROMPTS = {
     **editing.SELECTION_PROMPTS,
     "region": "REGION · Seleziona i contorni (Ctrl per aggiungere), poi premi Invio",
     "extrude": "EXTRUDE · Seleziona le regioni (Ctrl per aggiungere), poi premi Invio",
+    "presspull": "PRESSPULL · Clicca una faccia piana",
+    "3DROTATE": "3DROTATE · Seleziona gli oggetti (Ctrl per aggiungere), poi premi Invio",
+    "slice": "SLICE · Seleziona un solido o una regione e premi Invio, oppure entrambi con Ctrl",
+    "slice_region": "SLICE · Seleziona la regione di taglio e premi Invio",
+    "slice_solid": "SLICE · Seleziona il solido da dividere e premi Invio",
     "subtract_base": "SUBTRACT · Seleziona il solido o la regione di partenza e premi Invio",
     "subtract_tools": "SUBTRACT · Seleziona gli oggetti da sottrarre (Ctrl per aggiungere), poi premi Invio",
     "radius": "MEA R · Seleziona un cerchio o arco, poi premi Invio",
@@ -183,6 +193,7 @@ class PointerInput:
         self.callbacks = []
         self.move_snaps = None
         self.box_snaps = None
+        self.face_preview = None
         self.xray_snaps = None
         self.ghost = None
         self.move_clicks = None
@@ -203,7 +214,7 @@ class PointerInput:
         for node in (unpickable, style, color, self.vertices):
             self.preview.addChild(node)
         self.base_face = None
-        if getattr(point_command, "command", "") == "BOX":
+        if getattr(point_command, "command", "") in ("BOX", "RECREG"):
             fill = coin.SoSeparator()
             material = coin.SoMaterial()
             material.diffuseColor = (0.25, 0.70, 0.95)
@@ -216,12 +227,19 @@ class PointerInput:
         self.preview.addChild(self.polyline)
         self.scene.addChild(self.preview)
         try:
-            if getattr(point_command, "command", "") == "BOX":
+            if isinstance(point_command, PressPullPoints):
+                self.face_preview = FacePreview(self)
+                self.move_clicks = ViewportMouse(self)
+            elif isinstance(point_command, RotatePoints):
+                self.move_clicks = RotateGizmo(self)
+            elif getattr(point_command, "command", "") == "BOX":
                 self.dimensions = BoxDimensions(self)
                 self.move_clicks = ViewportMouse(self)
                 self.box_snaps = MoveSnaps(view, point_command.document, ())
             elif getattr(point_command, "side_labels", ()):
                 self.dimensions = DimensionInput(self)
+                if point_command.command == "RECREG":
+                    self.box_snaps = MoveSnaps(view, point_command.document, ())
             if isinstance(point_command, editing.MovePoints):
                 self.move_clicks = ViewportMouse(self)
                 if point_command.axis is None:
@@ -246,6 +264,8 @@ class PointerInput:
 
     def point(self, screen):
         snapper = Gui.Snapper
+        if self.face_preview is not None:
+            return self.command.point_at(self, screen)
         if self.box_snaps is not None:
             return self.box_point(screen)
         if self.ghost is not None:
@@ -428,6 +448,12 @@ class PointerInput:
             if self.box_snaps is not None:
                 self.dimensions.move(point)
                 return
+            if self.face_preview is not None:
+                delta = point - self.command.last_point
+                self.face_preview.update(delta)
+                self.show_preview((self.command.last_point, point))
+                self.panel.entry.setPlaceholderText(f"PRESSPULL · {delta.dot(self.command.normal):+g} mm · Clicca o digita la distanza")
+                return
             self.command.aim(point)
             self.ghost.update(point - self.command.last_point)
             self.show_preview(self.command.preview(point))
@@ -496,6 +522,8 @@ class PointerInput:
             self.xray_snaps.close()
         if self.ghost is not None:
             self.ghost.close()
+        if self.face_preview is not None:
+            self.face_preview.close()
         self.scene.removeChild(self.preview)
         Gui.Snapper.off()
 
@@ -515,9 +543,14 @@ class SelectionInput:
         self.xray_snaps = None
         self.native_grip = False
         self.move_clicks = None
+        self.watching_selection = False
+        self.picked_point = None
         try:
             if mode == "MOVE":
                 self.move_clicks = ViewportMouse(self)
+            elif mode == "presspull":
+                Gui.Selection.addObserver(self)
+                self.watching_selection = True
             self.listen(coin.SoKeyboardEvent, self.key)
             if mode == "quick":
                 self.listen(coin.SoLocation2Event, self.move)
@@ -534,6 +567,11 @@ class SelectionInput:
         doc = Gui.activeDocument()
         return (self.panel.selection is self and App.ActiveDocument == self.document
                 and doc is not None and doc.activeView() == self.view)
+
+    def addSelection(self, doc, name, sub, point):
+        if self.active() and doc == self.document.Name:
+            self.picked_point = App.Vector(*point) if point is not None else None
+            QtCore.QTimer.singleShot(0, lambda: self.panel.confirm_selection() if self.active() else None)
 
     def key(self, callback):
         event = callback.getEvent()
@@ -661,6 +699,9 @@ class SelectionInput:
                 self.panel.report(value)
 
     def close(self):
+        if self.watching_selection:
+            Gui.Selection.removeObserver(self)
+            self.watching_selection = False
         self.clear_hover()
         self.clear_xray()
         if self.move_clicks is not None:
@@ -683,6 +724,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.extrusion = None
         self.fillet = None
         self.measure_menu = False
+        self.measure_view = None
         self.last_command = None
         self.dwg = DwgImport(self)
         self.dwg.message.connect(self.report)
@@ -715,8 +757,15 @@ class CommandPanel(QtWidgets.QDockWidget):
             mdi.subWindowActivated.connect(self.check_command_view)
 
     def check_command_view(self, *_):
+        measurement = self.measure_view
+        if measurement is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.cancel() if
+                                     self.measure_view is measurement and
+                                     Gui.getMainWindow().getActiveWindow() != measurement.view else None)
         stage = self.pointer or self.selection
-        if stage is not None and stage.move_clicks is not None:
+        if stage is not None and (stage.move_clicks is not None or getattr(stage, "box_snaps", None) is not None
+                                  or getattr(stage, "mode", None) in ("presspull", "3DROTATE", "slice",
+                                                                     "slice_region", "slice_solid")):
             QtCore.QTimer.singleShot(0, lambda: self.cancel() if
                                      stage in (self.pointer, self.selection) and not stage.active() else None)
 
@@ -808,6 +857,11 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument:
                     raise ValueError("Premi Invio dopo EXTRUDE, poi inserisci l'altezza quando richiesta.")
                 self.start_extrusion()
+            elif command in ("PRESSPULL", "3DROTATE", "SLICE"):
+                if argument:
+                    raise ValueError(f"Premi Invio dopo {command}, poi segui i prompt.")
+                mode = "3DROTATE" if command == "3DROTATE" else command.lower()
+                self.start_with_preselection(command, mode)
             elif command in ("SU", "SUBTRACT"):
                 if argument:
                     raise ValueError("Premi Invio dopo SUBTRACT, poi seleziona i solidi.")
@@ -820,6 +874,7 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument.strip():
                     self.start_measure(argument)
                 else:
+                    self.begin_measure_view()
                     self.measure_menu = True
                     self.update_prompt()
                     self.report(MEASURE_PROMPT)
@@ -858,22 +913,90 @@ class CommandPanel(QtWidgets.QDockWidget):
         if App.ActiveDocument is None or Gui.activeDocument() is None:
             raise ValueError("Apri o crea prima un disegno.")
 
+    def begin_measure_view(self):
+        if self.measure_view is None:
+            self.measure_view = MeasureView(self, Gui.activeDocument().activeView())
+
     def start_measure(self, option):
         self.require_document()
         mode = OPTIONS.get(" ".join(option.upper().split()))
         if mode is None:
             raise ValueError(MEASURE_PROMPT)
-        self.measure_menu = False
-        if mode in ("distance", "angle", "polygon"):
-            self.start_points(PointMeasure(mode, App.ActiveDocument))
-        else:
-            self.start_selection(mode)
+        self.begin_measure_view()
+        try:
+            self.measure_menu = False
+            if mode in ("distance", "angle", "polygon"):
+                self.start_points(PointMeasure(mode, App.ActiveDocument))
+            else:
+                self.start_selection(mode)
+        except Exception:
+            self.stop_input()
+            raise
 
     def start_selection(self, mode, base_name=None):
         self.require_document()
         self.selection = SelectionInput(self, mode, App.ActiveDocument, Gui.activeDocument().activeView(), base_name)
         self.update_prompt()
         self.report(SELECTION_PROMPTS[mode])
+
+    def start_with_preselection(self, command, mode):
+        self.start_selection(mode)
+        self.last_command = command
+        if Gui.Selection.getSelection(App.ActiveDocument.Name):
+            self.confirm_selection()
+
+    def start_presspull(self, document):
+        # Preserve the selected instance and its subobject path, including links.
+        selection = Gui.Selection.getSelectionEx(document.Name, 0)
+        source, face_name = presspull.face_target(selection, document)
+        picked = selection[0].PickedPoints
+        anchor = self.selection.picked_point
+        if anchor is None and picked:
+            anchor = picked[0]
+        command = PressPullPoints(document, source, face_name, anchor)
+        self.stop_input()
+        self.start_points(command)
+        self.entry.setFocus()
+
+    def slice_next_operand(self, stage, obj, mode):
+        stage.base_name = obj.Name
+        stage.mode = mode
+        Gui.Selection.clearSelection()
+        self.update_prompt()
+        self.report(SELECTION_PROMPTS[mode])
+
+    def confirm_slice(self, stage):
+        document = stage.document
+        objects = selected_objects(document)
+        if len(objects) == 1 and stage.base_name:
+            first = document.getObject(stage.base_name)
+            if first is None:
+                stage.base_name = None
+                stage.mode = "slice"
+                self.update_prompt()
+                raise ValueError("Il primo oggetto è stato rimosso. Ripeti la selezione.")
+            if objects[0] == first:
+                raise ValueError(SELECTION_PROMPTS[stage.mode])
+            objects.append(first)
+        if len(objects) == 1:
+            kind = slicing.classify(document, objects[0])
+            self.slice_next_operand(stage, objects[0], "slice_region" if kind == "solid" else "slice_solid")
+            return
+        if len(objects) != 2:
+            raise ValueError("Seleziona un solo solido e una sola regione piana.")
+        operands = {slicing.classify(document, obj): obj for obj in objects}
+        if "solid" not in operands or "region" not in operands:
+            raise ValueError("Servono un solido e una regione piana distinta.")
+        try:
+            pieces = slicing.split_solid(document, operands["solid"], operands["region"])
+        except (ValueError, RuntimeError, Part.OCCError):
+            # Keep the solid so another cutting face can be tried immediately.
+            self.slice_next_operand(stage, operands["solid"], "slice_region")
+            raise
+        self.stop_input()
+        self.select_result(pieces)
+        self.report(f"SLICE · Solidi ottenuti: {len(pieces)}")
+        self.entry.setFocus()
 
     def start_extrusion(self):
         self.require_document()
@@ -972,6 +1095,18 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.report(SELECTION_PROMPTS[command.mode])
             return
         try:
+            if command.mode in ("slice", "slice_region", "slice_solid"):
+                self.confirm_slice(command)
+                return
+            if command.mode == "presspull":
+                self.start_presspull(command.document)
+                return
+            if command.mode == "3DROTATE":
+                rotation = RotatePoints(command.document, selection_names(command.document))
+                self.stop_input()
+                self.start_points(rotation)
+                self.entry.setFocus()
+                return
             if command.mode in editing.SELECTION_PROMPTS:
                 editing.confirm(self, command, selection)
                 return
@@ -1036,12 +1171,15 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.report(str(error))
 
     def stop_input(self):
+        measurement, self.measure_view = self.measure_view, None
         pointer, self.pointer = self.pointer, None
         selection, self.selection = self.selection, None
         self.point_command = None
         self.extrusion = None
         self.fillet = None
         self.measure_menu = False
+        if measurement:
+            measurement.close()
         if pointer:
             pointer.close()
         if selection:

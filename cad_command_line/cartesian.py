@@ -84,38 +84,40 @@ def crosshair(directions, ratio, snap_icon):
 
 
 class AxisGizmo(QtWidgets.QWidget):
-    RADIUS = 82
-
     def __init__(self, viewer):
         super().__init__(viewer)
         self.setObjectName("CadLineTranslationAxes")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.setFixedSize(2 * self.RADIUS + 1, 2 * self.RADIUS + 1)
+        self.center = QtCore.QPointF()
         self.directions = ()
+        self.active_axis = self.hover_axis = None
         self.hide()
 
-    def place(self, center, directions):
-        self.move(center.x() - self.RADIUS, center.y() - self.RADIUS)
-        if self.directions != directions:
-            self.directions = directions
+    def place(self, center, directions, active_axis):
+        changed = (self.center, self.directions, self.active_axis) != (center, directions, active_axis)
+        self.center, self.directions, self.active_axis = center, directions, active_axis
+        cursor = self.mapFromGlobal(QtGui.QCursor.pos())
+        hover = self.pick(cursor) if active_axis is None and self.rect().contains(cursor) else None
+        if changed or self.hover_axis != hover:
+            self.hover_axis = hover
             self.update()
         if self.isHidden():
             self.show()
             self.raise_()
+            button = self.parentWidget().findChild(QtWidgets.QToolButton, "CadLineViewStyle")
+            if button is not None:
+                self.stackUnder(button)
 
     def segments(self):
-        center = QtCore.QPointF(self.RADIUS, self.RADIUS)
         for axis, (dx, dy, forward) in zip(AXES, self.directions):
             length = math.hypot(dx, dy)
             unit = QtCore.QPointF(dx / length, dy / length) if length >= 0.14 else None
             reach = 35 + 22 * min(1, length)
-            yield axis, center, unit, reach, forward
+            yield axis, self.center, unit, reach, forward
 
     def pick(self, point):
-        if not self.isVisible():
-            return None
         nearest = None
         best = float("inf")
         for (_, axis, _), center, unit, reach, _ in self.segments():
@@ -131,14 +133,34 @@ class AxisGizmo(QtWidgets.QWidget):
                 nearest, best = axis, distance
         return nearest
 
+    def draw_guides(self, painter):
+        for (_, axis, color), center, unit, _, _ in self.segments():
+            if unit is None or (self.active_axis is not None and axis != self.active_axis):
+                continue
+            # Span the viewport through the same projected center as the arrow.
+            if abs(unit.x()) >= abs(unit.y()):
+                start = center - unit * (center.x() / unit.x())
+                end = start + unit * (self.width() / unit.x())
+            else:
+                start = center - unit * (center.y() / unit.y())
+                end = start + unit * (self.height() / unit.y())
+            ink = QtGui.QColor(color)
+            highlighted = axis == self.active_axis or axis == self.hover_axis
+            ink.setAlpha(235 if highlighted else 110 if self.hover_axis is None else 60)
+            painter.setPen(QtGui.QPen(ink, 1.5 if highlighted else 1))
+            painter.drawLine(start, end)
+
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        self.draw_guides(painter)
         font = painter.font()
         font.setPixelSize(12)
         font.setBold(True)
         painter.setFont(font)
-        for (letter, _, color), center, unit, reach, forward in self.segments():
+        for (letter, axis, color), center, unit, reach, forward in self.segments():
+            if self.active_axis is not None and axis != self.active_axis:
+                continue
             painter.setBrush(color)
             if unit is None:
                 painter.setPen(QtGui.QPen(OUTLINE, 1.5))
@@ -268,20 +290,26 @@ class CartesianTools(QtCore.QObject):
         if self.cursor_key != key:
             self.canvas.setCursor(crosshair(directions, ratio, snap_icon))
             self.cursor_key = key
-        if not self.idle():
+        command = self.panel.point_command
+        axis = getattr(command, "axis", None)
+        if axis is not None and self.panel.pointer is not None and self.panel.pointer.active():
+            anchor = command.last_point
+        elif self.idle():
+            if self.dirty:
+                self.center = selection_center(Gui.Selection.getSelection(App.ActiveDocument.Name))
+                self.dirty = False
+            anchor = self.center
+        else:
+            anchor = None
+        if anchor is None:
             self.gizmo.hide()
             return
-        if self.dirty:
-            self.center = selection_center(Gui.Selection.getSelection(App.ActiveDocument.Name))
-            self.dirty = False
-        if self.center is None:
-            self.gizmo.hide()
-            return
-        x, y = self.view.getPointOnScreen(self.center)
-        center = QtCore.QPoint(round(x / ratio), self.canvas.height() - 1 - round(y / ratio))
-        center = self.canvas.mapTo(self.gizmo.parentWidget(), center)
-        if self.gizmo.parentWidget().rect().contains(center):
-            self.gizmo.place(center, screen_axes(self.view, self.center))
+        origin = self.canvas.mapTo(self.gizmo.parentWidget(), QtCore.QPoint(0, 0))
+        self.gizmo.setGeometry(QtCore.QRect(origin, self.canvas.size()))
+        x, y = self.view.getPointOnScreen(anchor)
+        center = QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
+        if axis is not None or self.gizmo.rect().contains(center.toPoint()):
+            self.gizmo.place(center, screen_axes(self.view, anchor), axis)
         else:
             self.gizmo.hide()
 
@@ -299,6 +327,8 @@ class CartesianTools(QtCore.QObject):
         if event.modifiers() or not self.idle() or self.view != self.main.getActiveWindow():
             return False
         self.refresh()
+        if not self.gizmo.isVisible():
+            return False
         point = self.gizmo.mapFromGlobal(event.globalPosition().toPoint())
         axis = self.gizmo.pick(point)
         if axis is None:

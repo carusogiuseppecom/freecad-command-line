@@ -6,6 +6,8 @@ from .drawing import number
 
 
 class OrthoMode(QtCore.QObject):
+    changed = QtCore.Signal()
+
     def __init__(self):
         super().__init__()
         self.settings = App.ParamGet("User parameter:BaseApp/Preferences/Mod/FreeCADCommandLine")
@@ -14,7 +16,7 @@ class OrthoMode(QtCore.QObject):
     def GetResources(self):
         return {
             "MenuText": "Orto",
-            "ToolTip": "Vincola linee e spostamenti agli assi (F8)",
+            "ToolTip": "Vincola linee e spostamenti agli assi e le rotazioni 3D a scatti di 90° (F8)",
             "Pixmap": "Draft_Snap_Ortho",
             "Accel": "F8",
             "Checkable": self.enabled,
@@ -28,6 +30,7 @@ class OrthoMode(QtCore.QObject):
     def Activated(self, checked):
         self.enabled = bool(checked)
         self.settings.SetBool("Ortho", self.enabled)
+        self.changed.emit()
         message = "Orto attivo" if self.enabled else "Orto disattivato"
         Gui.getMainWindow().statusBar().showMessage(message, 2000)
 

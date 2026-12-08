@@ -1,6 +1,6 @@
 # Disegno a comandi per FreeCAD
 
-Versione 0.8.3 per FreeCAD 26.3 su Windows a 64 bit. Le entità 2D si modificano con Draft e i solidi con Part.
+Versione 0.8.8 per FreeCAD 26.3 su Windows a 64 bit. Le entità 2D si modificano con Draft e i solidi con Part.
 
 ## Avvio
 
@@ -23,15 +23,19 @@ In **X-ray**, durante un comando di disegno o di spostamento, attiva **Snap Lock
 | `L` o `LINE` | Primo punto, poi uno o più punti successivi. Invio termina, `C` chiude dopo almeno due segmenti. |
 | `C` o `CIRCLE` | Centro e raggio. Per immettere il diametro, digita `D` dopo il centro. |
 | `REC` o `RECTANG` | Primo angolo, lato X e lato Y. Puoi anche cliccare l'angolo opposto. |
+| `RECREG` | Disegna una regione rettangolare. Clicca due angoli opposti oppure indica il primo angolo e le due misure. |
 | `BOX` | Primo angolo, angolo opposto della faccia di base e profondità lungo il terzo asse. Puoi confermare ciascuna fase con il mouse o inserire le misure in mm. |
 | `SPHERE` o `SFERA` | Centro e raggio, oppure `D` per il diametro. |
 | `REGION` o `REG` | Seleziona i contorni chiusi, poi premi Invio. |
 | `EXTRUDE` o `EXT` | Seleziona una o più regioni, conferma e digita l'altezza in millimetri. |
+| `PRESSPULL` | Clicca una faccia piana. Digita la distanza con segno in mm oppure sposta il cursore e clicca per confermare. |
 | `SUBTRACT` o `SU` | Seleziona la base e premi Invio. Seleziona gli oggetti da sottrarre e premi Invio. Funziona su solidi o su regioni complanari. |
+| `SLICE` | Seleziona un solido e una regione piana che lo attraversa. Il taglio crea un oggetto per ogni pezzo. |
 | `UNION` o `UNI` | Seleziona almeno due solidi oppure contorni chiusi o regioni sullo stesso piano, poi premi Invio. |
 | `FILLET` o `F` | Seleziona due bordi di un profilo 2D oppure uno o più spigoli dello stesso solido. Al prompt del raggio digita una misura in mm, oppure premi Invio per usare quella proposta. Il valore iniziale è 1 mm. Puoi scegliere esplicitamente `FILLET2D` o `FILLETEDGE`. |
 | `TRIM` o `TR` | Seleziona i contorni di taglio e premi Invio. Clicca sul tratto dell'altro oggetto da eliminare e premi Invio. |
 | `MOVE` o `M` | Clicca il punto dell'oggetto da afferrare, poi la destinazione. Per spostare più oggetti insieme, selezionali con Ctrl, premi Invio e scegli il punto base. |
+| `3DROTATE` | Seleziona gli oggetti e premi Invio. Scegli il punto base e l’asse di rotazione, poi indica l’angolo in gradi con il mouse o da tastiera. |
 | `MIRROR` o `MI` | Seleziona gli oggetti, conferma e indica due punti dell'asse sul piano XY. Crea una copia speculare. |
 | `MIRROR3D` | Seleziona gli oggetti, conferma e definisci un piano con tre punti, oppure digita `XY`, `YZ` o `ZX` per un piano passante per l'origine. |
 | `MEA` o `MEASUREGEOM` | Mostra le opzioni di misura. Puoi anche digitare un'opzione insieme al comando, ad esempio `MEA D`. |
@@ -45,7 +49,7 @@ La griglia si vede sullo sfondo con linee sottili e poco contrastate. Le divisio
 
 ## Quote e selezione
 
-Il cursore nella vista 3D segue gli assi del disegno. X è rosso, Y verde e Z blu. Seleziona un oggetto per mostrare le frecce al centro della selezione. Clicca una freccia, porta il mouse nel verso desiderato e digita una distanza in millimetri, ad esempio `25`, poi premi **Invio**. Puoi anche confermare la posizione con un clic. Se un asse è visto di punta, il suo comando appare come un piccolo cerchio al centro.
+Il cursore nella vista 3D segue gli assi del disegno. X è rosso, Y verde e Z blu. Seleziona un oggetto per mostrare le tre frecce al centro della selezione. Ogni freccia ha una linea guida del suo colore che attraversa la vista in entrambi i versi. Passa su una freccia per evidenziare la sua guida. Cliccala e la guida scelta rimane visibile mentre sposti l’anteprima. Porta il mouse nel verso desiderato e digita una distanza in millimetri, ad esempio `25`, poi premi **Invio**. Puoi anche confermare la posizione con un clic. Se un asse è visto di punta, il cerchio al centro indica uno spostamento in profondità.
 
 Con `MOVE`, passa sull'oggetto e clicca il punto da afferrare. L'anteprima segue il mouse fino al clic di destinazione. Con **Snap Lock** attivo puoi afferrare un vertice o un punto medio e portarlo sul punto evidenziato di un altro oggetto, anche a quota Z diversa. Con un oggetto già selezionato, avvia `MOVE` e scegli prima il punto base. Per uno spostamento libero puoi indicare il verso con il mouse e digitare una distanza usando il punto per i decimali. **F8** vincola il movimento libero a un asse. **Esc** annulla l'anteprima e **Ctrl+Z** annulla uno spostamento confermato.
 
@@ -63,15 +67,27 @@ Nel menu **Selezione** accanto alla riga di comando scegli **Tutto**, **Vertici*
 
 ## Regioni
 
+Con `RECREG` disegni una faccia rettangolare pronta per `EXTRUDE` o `SLICE`. Il piano iniziale è XY. Prima del primo angolo puoi digitare `XZ` o `YZ` e premere Invio per cambiare piano. Clicca il primo angolo, anche con uno snap, poi clicca quello opposto. Puoi anche immettere le due misure con segno o premere **Tab** per modificarle nei campi vicino al cursore. Una coppia di coordinate si riferisce ai due assi del piano scelto. Con tre coordinate X,Y,Z puoi fissare anche la quota del primo angolo. Lunghezza e larghezza restano modificabili nelle proprietà della regione.
+
 Con `REGION` seleziona rettangoli, cerchi, polilinee chiuse oppure linee e archi che si uniscono per chiudere un contorno. Usa `Ctrl` per aggiungere oggetti alla selezione e premi Invio nella vista o nella riga di comando. Ogni contorno piano produce una faccia Part separata che puoi estrudere. Gli oggetti sorgente vengono nascosti e restano disponibili nell'albero del modello. Se il contorno è aperto, si incrocia o si sovrappone al bordo di un altro, puoi correggere la selezione e riprovare.
 
 ## Solidi
+
+Per dividere un solido, selezionalo insieme alla regione di taglio con **Ctrl**, in qualsiasi ordine, e avvia `SLICE`. Puoi anche avviare il comando per primo e confermare ciascuna selezione con **Invio**. Il taglio segue il contorno effettivo della regione, compresi eventuali fori, e deve separare il materiale. Se la regione è troppo piccola o è tangente, puoi sceglierne un'altra. Il comando crea solidi indipendenti e conserva nell'albero il solido e la regione originali, nascosti. **Ctrl+Z** annulla l'intero taglio.
+
+Ad esempio, per dividere a metà una box da 20 × 10 × 12 mm posta all'origine, avvia `RECREG` sul piano XY, digita `-2,-2,6` come primo angolo, poi `24` e `14` come lati. Seleziona la box e la regione e digita `SLICE`. Ottieni due solidi alti 6 mm.
+
+Con `PRESSPULL` puoi anche partire da una faccia già selezionata. Su un solido, `8` aggiunge 8 mm di materiale lungo la normale uscente della faccia e `-3` ne asporta 3 mm. Il contorno in anteprima comprende gli eventuali fori. Su una regione piana entrambi i segni creano un solido, ciascuno nel proprio verso. Il risultato è una forma statica e l’oggetto di partenza rimane nell’albero. **Esc** annulla l’anteprima e **Ctrl+Z** annulla un’operazione confermata.
+
+Con `3DROTATE` ruoti gli oggetti interi. Premi Invio al prompt del punto base per usare il centro della selezione, oppure clicca un punto o digitane le coordinate. Scegli un anello o digita `X`, `Y` o `Z`. Gli angoli positivi seguono la regola della mano destra. Per ruotare di un quarto di giro attorno alla verticale nell’altro verso, scegli `Z` e inserisci `-90`. Con il mouse puoi trascinare un anello oppure cliccarlo, indicare un punto di riferimento e poi il punto finale. Per una rotazione libera in 3D, digita `LIBERA` o usa l’anello esterno tratteggiato.
 
 I raccordi 2D e 3D condividono l'ultimo raggio applicato con successo. Il valore viene salvato nelle preferenze personali e riproposto anche dopo il riavvio di FreeCAD.
 
 Con la regione già selezionata, digita `EXTRUDE`, premi Invio e inserisci l'altezza, ad esempio `12,5`. Puoi anche avviare il comando, selezionare le regioni e confermare con Invio prima di digitare l'altezza. Per una regione sul piano XY, un'altezza positiva estrude verso +Z e una negativa verso −Z. Il solido conserva la regione come base e puoi modificare la lunghezza nelle proprietà dell'estrusione.
 
 Con `SUBTRACT` puoi scegliere il solido di partenza prima di avviare il comando. Usa `Ctrl` per aggiungere più solidi da sottrarre. Con `FILLET` puoi anche partire da spigoli già selezionati. Usa il punto o la virgola per i decimali del raggio. I solidi sorgente restano nell'albero del modello come oggetti nascosti. La sottrazione e il raccordo 3D di solidi alla radice del documento o nello stesso contenitore Part sono parametrici. La sottrazione fra contenitori diversi, la sottrazione planare, il raccordo 2D e il taglio con `TRIM` producono forme statiche.
+
+Con **Orto (F8)** attivo, `3DROTATE` aggancia l’angolo al multiplo di **90°** più vicino, sia con il mouse sia da tastiera. Ad esempio, `70` diventa `90°` e `-135` diventa `-180°`. In modalità `LIBERA` lo scatto si applica all’angolo attorno all’asse indicato dal gesto. Puoi premere **F8** durante l’anteprima per passare dagli scatti alla rotazione continua e viceversa prima di confermare.
 
 ## Orbita
 
@@ -89,7 +105,9 @@ Nella vista 3D tieni premuto **Maiusc** e trascina con il pulsante centrale dell
 | `MEA V` | Seleziona uno o più solidi e conferma per leggere il volume. |
 | `MEA Q` | Passa sopra un bordo o una faccia per leggere la misura in riga. Clic per registrarla nella cronologia. |
 
-Per distanza e angolo puoi digitare anche la coordinata Z. Le misure usano mm, mm², mm³ e gradi. La modalità rapida misura l'entità sotto il cursore.
+Durante `MEA` gli spigoli e le facce mantengono il proprio colore al passaggio del mouse. Nelle misure per punti, il simbolo dello snap indica dove cadrà il clic. Dopo il primo punto, il segmento di misura segue il cursore. La modalità rapida mostra in riga la misura dell’entità sotto il cursore.
+
+Per distanza e angolo puoi digitare anche la coordinata Z. Le misure usano mm, mm², mm³ e gradi.
 
 ## Apertura DWG
 

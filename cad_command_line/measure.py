@@ -1,9 +1,13 @@
 import math
 
+import FreeCADGui as Gui
 import Part
+from PySide import QtCore
+from pivy import coin
 
 from .drawing import TOLERANCE, coordinates
 from .regions import planar_faces
+from .view_styles import _model_root
 
 
 OPTIONS = {
@@ -16,6 +20,46 @@ OPTIONS = {
     "Q": "quick", "RAPIDA": "quick", "QUICK": "quick",
 }
 MEASURE_PROMPT = "MEA · D Distanza / R Raggio / A Angolo / AR Area / V Volume / Q Rapida"
+
+
+class MeasureView:
+    """Temporarily suppress the 3D view's native hover highlight during MEA."""
+
+    def __init__(self, panel, view):
+        if not hasattr(view, "getSceneGraph"):
+            raise ValueError("Per misurare, attiva prima una vista 3D.")
+        self.panel = panel
+        self.view = view
+        field = _model_root(view).getField("preselectionMode")
+        self.previous = field.getValue()
+        self.event_type = coin.SoKeyboardEvent.getClassTypeId()
+        Gui.Selection.clearPreselection()
+        try:
+            if not field.set("OFF"):
+                raise RuntimeError("Impossibile sospendere la pre-evidenziazione della vista.")
+            self.handle = view.addEventCallbackPivy(self.event_type, self.key)
+        except Exception:
+            field.setValue(self.previous)
+            raise
+
+    def key(self, callback):
+        # The options prompt has no point or selection handler of its own.
+        event = callback.getEvent()
+        if (self.panel.measure_menu and event.getState() == coin.SoButtonEvent.DOWN
+                and event.getKey() == coin.SoKeyboardEvent.ESCAPE):
+            callback.setHandled()
+            QtCore.QTimer.singleShot(0, lambda: self.panel.cancel() if self.panel.measure_view is self else None)
+
+    def close(self):
+        try:
+            if self.view.getSceneGraph() is None:
+                return
+            try:
+                _model_root(self.view).getField("preselectionMode").setValue(self.previous)
+            finally:
+                self.view.removeEventCallbackPivy(self.event_type, self.handle)
+        except (ReferenceError, RuntimeError):
+            pass  # The 3D view can be destroyed before its document's change signal.
 
 
 def format_area(faces):
