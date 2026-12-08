@@ -1,1 +1,1 @@
-"""An interactive 2D command line for FreeCAD."""
+"""An interactive drawing and modeling command line for FreeCAD."""

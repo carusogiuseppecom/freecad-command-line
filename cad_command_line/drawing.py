@@ -8,8 +8,14 @@ ALIASES = {
     "L": "LINE", "LINE": "LINE",
     "C": "CIRCLE", "CIRCLE": "CIRCLE",
     "REC": "RECTANG", "RECTANG": "RECTANG", "RECTANGLE": "RECTANG",
+    "BOX": "BOX",
+    "SPHERE": "SPHERE", "SFERA": "SPHERE",
 }
 TOLERANCE = 1e-7
+SIDE_LABELS = {
+    "RECTANG": ("Lato X", "Lato Y"),
+}
+BOX_AXES = {"XY": (0, 1, 2), "XZ": (0, 2, 1), "YZ": (1, 2, 0)}
 
 
 def number(text):
@@ -50,14 +56,13 @@ def coordinates(text, reference, *, allow_z=False):
 
 
 def rectangle_corners(first, opposite):
-    return (first, App.Vector(opposite.x, first.y, 0), opposite,
-            App.Vector(first.x, opposite.y, 0))
+    return (first, App.Vector(opposite.x, first.y, first.z), opposite,
+            App.Vector(first.x, opposite.y, first.z))
 
 
 class Drawing:
     """One active drawing command, tied to the document where it started."""
 
-    project_to_xy = True
     result = None
 
     def __init__(self, command, document):
@@ -65,6 +70,36 @@ class Drawing:
         self.document = document
         self.points = []
         self.diameter = False
+        self.sides = []
+        self.project_to_xy = command not in ("BOX", "SPHERE")
+        self.box_axes = BOX_AXES["XY"]
+        self.preferred_normal = 2
+        self.box_plane_locked = False
+
+    @property
+    def side_labels(self):
+        if self.command == "BOX":
+            a, b, normal = self.box_axes
+            height = "Altezza Z" if normal == 2 else "Profondità " + "XYZ"[normal]
+            return ("Lato " + "XYZ"[a], "Lato " + "XYZ"[b], height)
+        return SIDE_LABELS.get(self.command, ())
+
+    def lock_box_plane(self):
+        self.box_plane_locked = True
+
+    def orient_box(self, point=None, face_normal=None):
+        if self.box_plane_locked or self.sides:
+            return
+        normal = self.preferred_normal if face_normal is None else face_normal
+        if point is not None and self.last_point is not None:
+            delta = point - self.last_point
+            fixed = [i for i in range(3) if abs(delta[i]) <= TOLERANCE]
+            if fixed and normal not in fixed:
+                normal = self.preferred_normal if self.preferred_normal in fixed else fixed[-1]
+        self.box_axes = next(axes for axes in BOX_AXES.values() if axes[2] == normal)
+
+    def box_corner(self):
+        return self.last_point + App.Vector(*self.extents(self.sides))
 
     @property
     def last_point(self):
@@ -77,14 +112,28 @@ class Drawing:
                 return "LINE · Primo punto"
             options = "Invio per terminare, C per chiudere" if len(self.points) > 2 else "Invio per terminare"
             return f"LINE · Punto successivo ({options})"
-        if self.command == "RECTANG":
-            return "RECTANG · Angolo opposto" if self.points else "RECTANG · Primo angolo"
+        if self.side_labels:
+            if not self.points:
+                return f"{self.command} · Primo angolo"
+            if self.command == "BOX":
+                plane = "".join("XYZ"[i] for i in self.box_axes[:2])
+                if len(self.sides) == 2:
+                    hint = f"{self.side_labels[2]} in mm · Digita la misura o clicca un punto"
+                else:
+                    hint = f"{self.side_labels[len(self.sides)]}, angolo opposto o Tab per le quote"
+                return f"BOX · Base {plane} · {hint} · Cambia piano con XY/XZ/YZ"
+            hint = " o angolo opposto" if not self.sides else ""
+            return f"{self.command} · {self.side_labels[len(self.sides)]} in mm{hint} · Tab per le quote"
         if not self.points:
-            return "CIRCLE · Centro"
-        return "CIRCLE · Diametro" if self.diameter else "CIRCLE · Raggio (D per diametro)"
+            return f"{self.command} · Centro"
+        return f"{self.command} · Diametro" if self.diameter else f"{self.command} · Raggio (D per diametro)"
 
     def feed(self, text):
         """Advance the command. Return True when it has finished."""
+        if self.command == "BOX" and text.upper() in ("XY", "YX", "XZ", "ZX", "YZ", "ZY"):
+            self.box_axes = BOX_AXES["".join(sorted(text.upper()))]
+            self.lock_box_plane()
+            return False
         if self.command == "LINE" and self.points:
             if not text:
                 return True
@@ -92,17 +141,29 @@ class Drawing:
                 if (self.last_point - self.points[0]).Length > TOLERANCE:
                     self._create(Draft.make_line, self.last_point, self.points[0])
                 return True
-        if self.command == "CIRCLE" and self.points:
+        if self.side_labels and self.points and text:
+            # A comma in the first entry can denote an absolute XY corner.
+            scalar = self.sides and not any(c in text for c in "<@") and text.count(",") <= 1
+            if scalar or not any(c in text for c in ",<@"):
+                return self.accept_dimensions([*self.sides, number(text.replace(",", "."))])
+        if self.command in ("CIRCLE", "SPHERE") and self.points:
             if text.upper() in ("D", "DIAMETER", "DIAMETRO"):
                 self.diameter = True
                 return False
             if text and not any(separator in text for separator in (",", "<", "@")):
                 distance = number(text)
-                self._circle(distance / 2 if self.diameter else distance)
+                self._round(distance / 2 if self.diameter else distance)
                 return True
         if not text:
             return False
-        return self.accept_point(coordinates(text, self.last_point))
+        point = coordinates(text, self.last_point, allow_z=not self.project_to_xy)
+        if self.command == "BOX":
+            if self.last_point is None:
+                self.preferred_normal = 2
+                self.orient_box()
+            elif text.count(",") == 2:
+                self.orient_box(point)
+        return self.accept_point(point)
 
     def accept_point(self, point):
         if not self.points:
@@ -115,17 +176,47 @@ class Drawing:
             self._create(Draft.make_line, start, point)
             self.points.append(point)
             return False
-        if self.command == "CIRCLE":
+        if self.command in ("CIRCLE", "SPHERE"):
             distance = (point - start).Length
-            self._circle(distance / 2 if self.diameter else distance)
+            self._round(distance / 2 if self.diameter else distance)
+            return True
+        values = self.cursor_dimensions(point)
+        if self.command == "BOX" and len(self.sides) < 2:
+            values = values[:2]
+        return self.accept_dimensions(values)
+
+    def cursor_dimensions(self, point):
+        delta = point - self.last_point
+        if self.command == "BOX":
+            axes = self.box_axes if len(self.sides) == 2 else self.box_axes[:2]
+            return [*self.sides, *(delta[i] for i in axes[len(self.sides):])]
+        values = [delta.x, delta.y, delta.z][:len(self.side_labels)]
+        return [*self.sides, *values[len(self.sides):]]
+
+    def accept_dimensions(self, values):
+        if not values or len(values) > len(self.side_labels):
+            raise ValueError("Controlla il numero di quote.")
+        if any(not math.isfinite(value) or abs(value) <= TOLERANCE for value in values):
+            raise ValueError("Inserisci una quota finita e diversa da zero.")
+        if len(values) < len(self.side_labels):
+            self.sides = list(values)
+            return False
+        start = self.last_point
+        dx, dy, dz = self.extents(values)
+        corner = start + App.Vector(min(dx, 0), min(dy, 0), min(dz, 0))
+        if self.command == "RECTANG":
+            self._create(Draft.make_rectangle, abs(dx), abs(dy), placement=self._placement(corner), face=False)
         else:
-            length = abs(point.x - start.x)
-            height = abs(point.y - start.y)
-            if min(length, height) <= TOLERANCE:
-                raise ValueError("Il rettangolo deve avere larghezza e altezza maggiori di zero.")
-            corner = App.Vector(min(point.x, start.x), min(point.y, start.y), 0)
-            self._create(Draft.make_rectangle, length, height, placement=self._placement(corner), face=False)
+            self._create(self._primitive, "Box", corner, Length=abs(dx), Width=abs(dy), Height=abs(dz))
         return True
+
+    def extents(self, values):
+        if self.command == "BOX":
+            delta = [0.0, 0.0, 0.0]
+            for axis, value in zip(self.box_axes, values):
+                delta[axis] = value
+            return delta
+        return values[0], values[1], values[2] if len(values) == 3 else 0
 
     def preview(self, point):
         if self.last_point is None:
@@ -133,16 +224,41 @@ class Drawing:
         start = self.last_point
         if self.command == "LINE":
             return (start, point)
-        if self.command == "RECTANG":
-            return (*rectangle_corners(start, point), start)
+        if self.side_labels:
+            return self.preview_dimensions(self.cursor_dimensions(point))
         radius = (point - start).Length / (2 if self.diameter else 1)
         return tuple(start + App.Vector(radius * math.cos(angle), radius * math.sin(angle), 0)
                      for angle in (math.tau * index / 48 for index in range(49)))
 
-    def _circle(self, radius):
+    def preview_dimensions(self, values):
+        start = self.last_point
+        if self.command == "BOX":
+            a = App.Vector(*self.extents([values[0], 0]))
+            b = App.Vector(*self.extents([0, values[1]]))
+            c = App.Vector(*self.extents([0, 0, values[2] if len(values) == 3 else 0]))
+            base = (start, start + a, start + a + b, start + b)
+            if c.Length <= TOLERANCE:
+                return (*base, start)
+            lid = [corner + c for corner in base]
+            return (*base, start, *lid, lid[0], lid[1], base[1], base[2], lid[2], lid[3], base[3])
+        dx, dy = values
+        base = rectangle_corners(start, start + App.Vector(dx, dy, 0))
+        return (*base, start)
+
+    def _round(self, radius):
         if not math.isfinite(radius) or radius <= TOLERANCE:
             raise ValueError("Il raggio deve essere maggiore di zero.")
-        self._create(Draft.make_circle, radius, placement=self._placement(self.last_point), face=False)
+        if self.command == "SPHERE":
+            self._create(self._primitive, "Sphere", self.last_point, Radius=radius)
+        else:
+            self._create(Draft.make_circle, radius, placement=self._placement(self.last_point), face=False)
+
+    def _primitive(self, kind, corner, **dimensions):
+        result = self.document.addObject("Part::" + kind, kind)
+        for name, value in dimensions.items():
+            setattr(result, name, value)
+        result.Placement = self._placement(corner)
+        return result
 
     @staticmethod
     def _placement(point):

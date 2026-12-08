@@ -4,11 +4,20 @@ import Part
 from PySide import QtCore, QtWidgets
 from pivy import coin
 
-from .drawing import ALIASES, Drawing, number
+from . import editing, fillet_radius, xray_draft
+from .box_dimensions import BoxDimensions
+from .drawing import ALIASES, TOLERANCE, Drawing, number
 from .dwg import DwgImport
+from .input_tools import DimensionInput, ortho_mode
+from .grid import COMMAND as GRID_COMMAND, grid_control, prepare_plane
 from .measure import MEASURE_PROMPT, OPTIONS, PointMeasure, measure_shapes, quick_measure
+from .move_preview import MovePreview
+from .move_snaps import MoveSnaps
+from .navigation import VIEWER
 from .regions import make_regions, shape_of
-from .solids import extrude_regions, extrusion_profiles
+from .selection_filter import SubselectionFilter
+from .solids import extrude_regions, extrusion_profiles, fillet_edges, fillet_selection
+from .view_styles import is_xray
 
 
 SNAP_COMMANDS = [
@@ -16,12 +25,28 @@ SNAP_COMMANDS = [
     "Draft_Snap_Midpoint", "Draft_Snap_Center", "Draft_Snap_Intersection",
     "Draft_Snap_Perpendicular",
 ]
+MODELING_TOOLS = {
+    "Profili e solidi": [
+        ("REC", "Draft_Rectangle"),
+        ("BOX", ":/icons/parametric/Part_Box_Parametric.svg"),
+        ("SPHERE", ":/icons/parametric/Part_Sphere_Parametric.svg"),
+        ("REGION", ":/icons/tools/Part_MakeFace.svg"), ("EXTRUDE", "Part_Extrude"),
+    ],
+    "Modifica geometria": [
+        ("FILLET", "Part_Fillet"), ("TRIM", "Draft_Trimex"), ("UNION", "Part_Fuse"),
+        ("SUBTRACT", "Part_Cut"), ("MOVE", "Draft_Move"), ("MIRROR", "Draft_Mirror"),
+        ("MIRROR3D", "Part_Mirror"),
+    ],
+}
 _panel = None
-BASE_PROMPT = "Comando · L, C, REC, REGION, EXTRUDE, MEA o DWG"
+BASE_PROMPT = "Comando · L, C, REC, BOX, SPHERE, REGION, EXTRUDE, FILLET, UNION, SUBTRACT, TRIM, MIRROR, MOVE, MEA, DWG"
 HEIGHT_PROMPT = "EXTRUDE · Altezza in mm (negativa per il verso opposto)"
 SELECTION_PROMPTS = {
+    **editing.SELECTION_PROMPTS,
     "region": "REGION · Seleziona i contorni (Ctrl per aggiungere), poi premi Invio",
     "extrude": "EXTRUDE · Seleziona le regioni (Ctrl per aggiungere), poi premi Invio",
+    "subtract_base": "SUBTRACT · Seleziona il solido o la regione di partenza e premi Invio",
+    "subtract_tools": "SUBTRACT · Seleziona gli oggetti da sottrarre (Ctrl per aggiungere), poi premi Invio",
     "radius": "MEA R · Seleziona un cerchio o arco, poi premi Invio",
     "area": "MEA AR · Seleziona facce o contorni chiusi, poi premi Invio",
     "volume": "MEA V · Seleziona i solidi, poi premi Invio",
@@ -29,39 +54,16 @@ SELECTION_PROMPTS = {
 }
 
 
-def prepare_plane():
-    import WorkingPlane
-
-    WorkingPlane.get_working_plane().set_to_top()
-
-
-def toggle_grid():
-    Gui.Snapper.setTrackers(update_grid=False)
-    grid = Gui.Snapper.grid
-    if grid.Visible:
-        grid.show_always = False
-        grid.show_during_command = False
-        grid.off()
-    else:
-        prepare_plane()
-        grid.show_always = True
-        grid.set()
-
-
 class Action:
-    def __init__(self, label, icon, callback, *, shortcut="", needs_document=False):
+    def __init__(self, label, icon, callback, *, shortcut=""):
         self.label = label
         self.icon = icon
         self.callback = callback
         self.shortcut = shortcut
-        self.needs_document = needs_document
 
     def GetResources(self):
         return {"MenuText": self.label, "ToolTip": self.label, "Pixmap": self.icon,
                 "Accel": self.shortcut, "CmdType": "NoTransaction"}
-
-    def IsActive(self):
-        return not self.needs_document or Gui.activeDocument() is not None
 
     def Activated(self):
         self.callback()
@@ -69,17 +71,29 @@ class Action:
 
 def register_commands():
     import DraftTools  # Registers Draft's grid, snaps and trackers.
+    import PartGui  # Registers the Part toolbar icons.
     from draftguitools import gui_snaps  # Registers checkable snap commands.
 
     Gui.addCommand("CadLine_Show", Action("Riga di comando", "Draft_Line", show_panel,
                                           shortcut="Ctrl+Shift+Space"))
     Gui.addCommand("CadLine_OpenDwg", Action("Apri DWG…", "Std_Open", lambda: show_panel().open_dwg()))
-    Gui.addCommand("CadLine_Grid", Action("Mostra o nascondi la griglia XY", "Draft_Grid",
-                                          toggle_grid, needs_document=True))
+    Gui.addCommand(GRID_COMMAND, grid_control)
+    Gui.addCommand("CadLine_Ortho", ortho_mode)
+    for items in MODELING_TOOLS.values():
+        for name, icon in items:
+            Gui.addCommand("CadLine_" + name, Action(name, icon, lambda cmd=name: run_from_toolbar(cmd)))
+
+
+def run_from_toolbar(name):
+    panel = show_panel()
+    panel.stop_input()
+    panel.entry.setText(name)
+    panel.submit()
 
 
 def show_panel():
     global _panel
+    QtWidgets.QApplication.instance().installEventFilter(ortho_mode)
     if _panel is None:
         window = Gui.getMainWindow()
         _panel = CommandPanel(window)
@@ -91,9 +105,72 @@ def show_panel():
 
 
 def hide_panel():
+    QtWidgets.QApplication.instance().removeEventFilter(ortho_mode)
     if _panel is not None:
+        _panel.selection_filter.setCurrentIndex(0)
         _panel.stop_input()
         _panel.hide()
+
+
+def acquired_draft_snap(xray):
+    snapper = Gui.Snapper
+    # Draft uses the same cursor for Near and free motion. The X-ray picker
+    # publishes a hit only when a geometric candidate actually wins.
+    return (snapper.cursorMode not in (None, "passive") or
+            (xray and snapper.cursorMode == "passive" and snapper.snapInfo is not None))
+
+
+class ViewportMouse(QtCore.QObject):
+    """Track the mouse and consume a command's click before FreeCAD changes the selection."""
+
+    def __init__(self, stage):
+        super().__init__(stage.panel)
+        self.stage = stage
+        self.press_value = None
+        mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
+        host = mdi.activeSubWindow()
+        viewer = next(w for w in host.findChildren(QtWidgets.QWidget) if w.inherits(VIEWER))
+        self.canvas = next((w for w in viewer.findChildren(QtWidgets.QWidget)
+                            if w.inherits("QOpenGLWidget")), viewer)
+        self.tracking = self.canvas.hasMouseTracking()
+        self.canvas.setMouseTracking(True)
+        self.canvas.installEventFilter(self)
+        self.canvas.destroyed.connect(self.canvas_closed)
+
+    def canvas_closed(self, *_):
+        self.canvas = None
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        types = QtCore.QEvent.Type
+        if kind not in (types.MouseMove, types.MouseButtonPress, types.MouseButtonRelease) or not self.stage.active():
+            return False
+        pos = event.position()
+        ratio = watched.devicePixelRatioF()
+        screen = round(pos.x() * ratio), self.stage.view.getSize()[1] - 1 - round(pos.y() * ratio)
+        if kind == types.MouseMove:
+            if not event.buttons():
+                self.stage.hover_move(screen)
+            return False
+        if event.button() != QtCore.Qt.MouseButton.LeftButton:
+            return False
+        if kind == types.MouseButtonPress:
+            if isinstance(self.stage, SelectionInput) and event.modifiers():
+                return False
+            self.press_value = self.stage.press_move(screen)
+            return self.press_value is not None
+        if self.press_value is None:
+            return False
+        value, self.press_value = self.press_value, None
+        stage = self.stage
+        QtCore.QTimer.singleShot(0, lambda: stage.release_move(screen, value) if stage.active() else None)
+        return True
+
+    def close(self):
+        if self.canvas is not None:
+            self.canvas.removeEventFilter(self)
+            self.canvas.setMouseTracking(self.tracking)
+        self.deleteLater()
 
 
 class PointerInput:
@@ -104,6 +181,13 @@ class PointerInput:
         self.command = point_command
         self.view = view
         self.callbacks = []
+        self.move_snaps = None
+        self.box_snaps = None
+        self.xray_snaps = None
+        self.ghost = None
+        self.move_clicks = None
+        self.native_marker = False
+        self.dimensions = None
         self.scene = view.getSceneGraph()
         self.preview = coin.SoSeparator()
         style = coin.SoDrawStyle()
@@ -116,13 +200,39 @@ class PointerInput:
         self.vertices = coin.SoCoordinate3()
         self.polyline = coin.SoLineSet()
         self.polyline.numVertices.setValue(0)
-        for node in (unpickable, style, color, self.vertices, self.polyline):
+        for node in (unpickable, style, color, self.vertices):
             self.preview.addChild(node)
+        self.base_face = None
+        if getattr(point_command, "command", "") == "BOX":
+            fill = coin.SoSeparator()
+            material = coin.SoMaterial()
+            material.diffuseColor = (0.25, 0.70, 0.95)
+            material.transparency = 0.84
+            self.base_face = coin.SoFaceSet()
+            self.base_face.numVertices = 0
+            fill.addChild(material)
+            fill.addChild(self.base_face)
+            self.preview.addChild(fill)
+        self.preview.addChild(self.polyline)
         self.scene.addChild(self.preview)
         try:
-            for event, callback in ((coin.SoMouseButtonEvent, self.click),
-                                    (coin.SoLocation2Event, self.move),
-                                    (coin.SoKeyboardEvent, self.key)):
+            if getattr(point_command, "command", "") == "BOX":
+                self.dimensions = BoxDimensions(self)
+                self.move_clicks = ViewportMouse(self)
+                self.box_snaps = MoveSnaps(view, point_command.document, ())
+            elif getattr(point_command, "side_labels", ()):
+                self.dimensions = DimensionInput(self)
+            if isinstance(point_command, editing.MovePoints):
+                self.move_clicks = ViewportMouse(self)
+                if point_command.axis is None:
+                    self.move_snaps = MoveSnaps(view, point_command.document, point_command.names)
+                    if point_command.last_point is None:
+                        self.move_snaps.resolve(view.getCursorPos(), None)
+                self.ghost = MovePreview(view, point_command.document, point_command.names)
+            events = [(coin.SoKeyboardEvent, self.key)]
+            if self.move_clicks is None:
+                events.extend(((coin.SoMouseButtonEvent, self.click), (coin.SoLocation2Event, self.move)))
+            for event, callback in events:
                 event_type = event.getClassTypeId()
                 self.callbacks.append((event_type, view.addEventCallbackPivy(event_type, callback)))
         except Exception:
@@ -134,32 +244,224 @@ class PointerInput:
         return (self.panel.point_command is self.command and App.ActiveDocument == self.command.document
                 and doc is not None and doc.activeView() == self.view)
 
-    def point(self, event):
-        screen = tuple(event.getPosition().getValue())
+    def point(self, screen):
         snapper = Gui.Snapper
-        if snapper.isEnabled("Lock"):
-            point = snapper.snap(screen, lastpoint=self.command.last_point, noTracker=True)
+        if self.box_snaps is not None:
+            return self.box_point(screen)
+        if self.ghost is not None:
+            return self.move_point(screen)
+        if is_xray(self.view) and snapper.isEnabled("Lock"):
+            if self.xray_snaps is None:
+                self.xray_snaps = MoveSnaps(self.view, self.command.document, ())
+            point = self.xray_snaps.resolve_target(screen)
+            if point is None:
+                point = self.draft_point(screen, self.xray_snaps, xray=True)
+            else:
+                self.clear_native_marker()
+                point = snapper.toWP(point)
         else:
-            point = snapper.getApparentPoint(*screen)
+            if self.xray_snaps is not None:
+                self.xray_snaps.close()
+                self.xray_snaps = None
+                self.clear_native_marker()
+            if snapper.isEnabled("Lock"):
+                self.native_marker = True
+                point = snapper.snap(screen, lastpoint=self.command.last_point, noTracker=True)
+            else:
+                self.clear_native_marker()
+                point = snapper.getApparentPoint(*screen)
         if point is not None and self.command.project_to_xy:
-            return App.Vector(point.x, point.y, 0)
-        return point
+            point = App.Vector(point.x, point.y, 0)
+        return ortho_mode.constrain(self.command, point)
+
+    def clear_native_marker(self):
+        if self.native_marker:
+            snapper = Gui.Snapper
+            for tracker in (snapper.tracker, snapper.trackLine):
+                if tracker is not None:
+                    tracker.off()
+            snapper.setCursor()
+            self.native_marker = False
+
+    def draft_point(self, screen, grips, xray, include_hit=None):
+        snapper = Gui.Snapper
+        self.native_marker = True
+        if xray:
+            point = xray_draft.snap(self.view, screen, self.command.last_point, include_hit)
+            if point is not None and acquired_draft_snap(xray):
+                grips.show_native(point, snapper.cursorMode)
+            return point
+        return snapper.snap(screen, lastpoint=self.command.last_point, noTracker=True)
+
+    def move_point(self, screen):
+        if self.command.axis is not None:
+            return self.axis_point(screen, self.command.last_point, self.command.axis)
+        base = self.command.last_point
+        target = self.move_snaps.resolve(screen, base)
+        snapper = Gui.Snapper
+        if target is None and self.move_snaps.allows_native(screen, base):
+            xray = is_xray(self.view)
+            point = self.draft_point(screen, self.move_snaps, xray,
+                                     lambda hit: self.move_snaps.accepts_hit(hit, base is None))
+            if point is not None and acquired_draft_snap(xray):
+                return point
+        else:
+            self.clear_native_marker()
+        if target is not None:
+            return target
+        if base is None:
+            point = self.move_snaps.source_point(screen)
+            return point if point is not None else snapper.getApparentPoint(*screen)
+        return ortho_mode.constrain(self.command, self.free_move_point(screen))
+
+    def mouse_ray(self, screen):
+        point = self.view.getPoint(*screen)
+        if self.view.getCameraType() == "Perspective":
+            eye = App.Vector(*self.view.getCameraNode().position.getValue().getValue())
+            direction = point - eye
+            return point, direction / direction.Length
+        return point, self.view.getViewDirection()
+
+    def axis_point(self, screen, base, axis):
+        point, ray = self.mouse_ray(screen)
+        across = axis - ray * axis.dot(ray)
+        if across.Length < 0.14:
+            # The axis is seen end-on. Use the same on-screen scale for a vertical drag.
+            origin_y = self.view.getPointOnScreen(base)[1]
+            scale = (self.view.getPoint(screen[0], screen[1] + 1) - point).Length
+            distance = (screen[1] - origin_y) * scale
+        else:
+            distance = (point - base).dot(across) / across.dot(across)
+        return base + axis * distance
+
+    def hit_face_normal(self, hit):
+        """Return the perpendicular world axis of a planar face, if it has one."""
+        if not hit.get("Component", "").startswith("Face"):
+            return None
+        obj = hit.get("ParentObject") or self.command.document.getObject(hit["Object"])
+        if obj is None:
+            return None
+        try:
+            face = Part.getShape(obj, hit.get("SubName") or hit["Component"], needSubElement=True)
+            if isinstance(face, Part.Face) and isinstance(face.Surface, Part.Plane):
+                normal = face.normalAt(0, 0)
+                return next((i for i in range(3) if abs(normal[i]) > 1 - 1e-8), None)
+        except (ValueError, RuntimeError, Part.OCCError):
+            pass
+        return None
+
+    def box_point(self, screen):
+        command = self.command
+        start = command.last_point
+        snapper = Gui.Snapper
+        target = self.box_snaps.resolve_target(screen)
+        xray = is_xray(self.view)
+        hit = self.box_snaps.winner_hit if xray and target is not None else None
+        hit = hit or self.view.getObjectInfo(screen) or {}
+        grid_point = None
+        if target is None and snapper.isEnabled("Lock"):
+            snapped = self.draft_point(screen, self.box_snaps, xray)
+            if snapper.cursorMode == "grid":
+                grid_point = snapped
+                if xray and snapped is not None:
+                    hit = {}
+            elif snapped is not None and acquired_draft_snap(xray):
+                target = snapped
+                if xray and snapper.snapInfo:
+                    hit = snapper.snapInfo
+        else:
+            self.clear_native_marker()
+        if target is None and hit.get("Object"):
+            target = App.Vector(hit["x"], hit["y"], hit["z"])
+        if start is None:
+            normal = 2 if xray and grid_point is not None else self.hit_face_normal(hit)
+            direction = self.view.getViewDirection()
+            # Prefer XY in an isometric view; in an elevation use the plane facing the viewer.
+            command.preferred_normal = normal if normal is not None else max(
+                (2, 1, 0), key=lambda i: round(abs(direction[i]), 5))
+            command.orient_box()
+            if target is not None:
+                return target
+            normal = command.box_axes[2]
+            if grid_point is not None and normal == 2:
+                return grid_point
+            return self.plane_point(screen, App.Vector(), normal)
+        if target is not None and not command.sides and not command.box_plane_locked:
+            previous_axes = command.box_axes
+            command.orient_box(target, self.hit_face_normal(hit))
+            if previous_axes != command.box_axes:
+                self.panel.update_prompt()
+        normal = command.box_axes[2]
+        axis = App.Vector(*(int(i == normal) for i in range(3)))
+        if len(command.sides) == 2:
+            corner = command.box_corner()
+            if target is not None and abs(target[normal] - start[normal]) > TOLERANCE:
+                return corner + axis * (target[normal] - start[normal])
+            return self.axis_point(screen, corner, axis)
+        if target is None and normal == 2:
+            target = grid_point
+        if target is not None:
+            return target + axis * (start[normal] - target[normal])
+        return self.plane_point(screen, start, normal)
+
+    def plane_point(self, screen, origin, normal):
+        point, ray = self.mouse_ray(screen)
+        if abs(ray[normal]) < 1e-6:
+            coords = list(point)
+            coords[normal] = origin[normal]
+            return App.Vector(*coords)
+        return point + ray * ((origin[normal] - point[normal]) / ray[normal])
+
+    def free_move_point(self, screen):
+        base = self.command.last_point
+        point, ray = self.mouse_ray(screen)
+        # Use the horizontal plane through the grip, or the screen plane in an elevation.
+        normal = App.Vector(0, 0, 1) if abs(ray.z) > 0.05 else self.view.getViewDirection()
+        return point + ray * ((base - point).dot(normal) / ray.dot(normal))
+
+    def press_move(self, screen):
+        return True
+
+    def hover_move(self, screen):
+        point = self.point(screen)
+        if point is not None and self.command.last_point is not None:
+            if self.box_snaps is not None:
+                self.dimensions.move(point)
+                return
+            self.command.aim(point)
+            self.ghost.update(point - self.command.last_point)
+            self.show_preview(self.command.preview(point))
+
+    def release_move(self, screen, _):
+        point = self.point(screen)
+        if point is not None:
+            if self.box_snaps is not None and self.command.last_point is not None:
+                self.dimensions.move(point)
+                self.dimensions.submit()
+            else:
+                self.panel.accept_click(self, point)
 
     def click(self, callback):
         event = callback.getEvent()
-        if (event.getState() != coin.SoButtonEvent.DOWN
-                or event.getButton() != coin.SoMouseButtonEvent.BUTTON1 or not self.active()):
+        if (not self.active() or event.getButton() != coin.SoMouseButtonEvent.BUTTON1
+                or event.getState() != coin.SoButtonEvent.DOWN):
             return
-        point = self.point(event)
+        point = self.point(tuple(event.getPosition().getValue()))
         if point is not None:
             callback.setHandled()
+            if self.dimensions and self.dimensions.frame is not None:
+                self.dimensions.move(point)
+                QtCore.QTimer.singleShot(0, lambda: self.dimensions.submit() if self.active() else None)
+                return
             QtCore.QTimer.singleShot(0, lambda: self.panel.accept_click(self, point))
 
     def move(self, callback):
         if self.active():
-            point = self.point(callback.getEvent())
+            point = self.point(tuple(callback.getEvent().getPosition().getValue()))
             if point is not None:
                 self.show_preview(self.command.preview(point))
+                if self.dimensions and self.command.last_point is not None:
+                    self.dimensions.move(point)
 
     def key(self, callback):
         event = callback.getEvent()
@@ -171,15 +473,29 @@ class PointerInput:
     def show_preview(self, points=()):
         if points:
             self.vertices.point.setValues(0, len(points), [(p.x, p.y, p.z) for p in points])
+        if self.base_face is not None:
+            self.base_face.numVertices = 4 if len(points) == 5 else 0
         self.polyline.numVertices.setValue(len(points))
 
     def close(self):
+        if self.dimensions:
+            self.dimensions.close()
         for event_type, handle in self.callbacks:
             try:
                 self.view.removeEventCallbackPivy(event_type, handle)
             except (ReferenceError, RuntimeError):
                 pass  # The associated view may already have closed.
         self.callbacks.clear()
+        if self.move_clicks is not None:
+            self.move_clicks.close()
+        if self.move_snaps is not None:
+            self.move_snaps.close()
+        if self.box_snaps is not None:
+            self.box_snaps.close()
+        if self.xray_snaps is not None:
+            self.xray_snaps.close()
+        if self.ghost is not None:
+            self.ghost.close()
         self.scene.removeChild(self.preview)
         Gui.Snapper.off()
 
@@ -187,13 +503,21 @@ class PointerInput:
 class SelectionInput:
     """Use FreeCAD's normal selection while accepting Enter and Escape in the view."""
 
-    def __init__(self, panel, mode, document, view):
+    def __init__(self, panel, mode, document, view, base_name=None):
         self.panel = panel
         self.mode = mode
         self.document = document
         self.view = view
+        self.base_name = base_name
         self.callbacks = []
+        self.hover_name = None
+        self.move_snaps = None
+        self.xray_snaps = None
+        self.native_grip = False
+        self.move_clicks = None
         try:
+            if mode == "MOVE":
+                self.move_clicks = ViewportMouse(self)
             self.listen(coin.SoKeyboardEvent, self.key)
             if mode == "quick":
                 self.listen(coin.SoLocation2Event, self.move)
@@ -246,16 +570,101 @@ class SelectionInput:
             value = self.value_at(callback.getEvent())
             self.panel.entry.setPlaceholderText(value or SELECTION_PROMPTS["quick"])
 
+    def hover_move(self, screen):
+        self.press_move(screen)
+
+    def press_move(self, screen):
+        if is_xray(self.view):
+            self.clear_hover()
+            return self.xray_grip(screen)
+        self.clear_xray()
+        hit = self.view.getObjectInfo(screen) or {}
+        obj = self.document.getObject(hit["Object"]) if hit.get("Object") else None
+        component = hit.get("Component", "")
+        gate = self.panel.selection_filter
+        if obj is not None and (not hasattr(obj, "Placement")
+                or not getattr(obj.ViewObject, "Selectable", True)
+                or (gate.currentData() and not gate.allow(self.document, obj, component))):
+            obj = None
+        if obj is not None and obj.Name != self.hover_name:
+            self.clear_hover()
+            self.hover_name = obj.Name
+            self.move_snaps = MoveSnaps(self.view, self.document, [obj.Name])
+        if self.move_snaps is not None:
+            snap = self.move_snaps.resolve(screen, None)
+            if snap is not None and (obj is not None or not gate.currentData()):
+                return self.hover_name, component, snap
+        if obj is not None:
+            return obj.Name, component, App.Vector(hit["x"], hit["y"], hit["z"])
+        return None
+
+    def xray_grip(self, screen):
+        if self.xray_snaps is None:
+            self.xray_snaps = MoveSnaps(self.view, self.document, ())
+        gate = self.panel.selection_filter
+
+        def selectable(hit):
+            obj = self.document.getObject(hit["Object"]) if hit.get("Object") else None
+            return (obj is not None and hasattr(obj, "Placement")
+                    and getattr(obj.ViewObject, "Selectable", True)
+                    and (not gate.currentData() or gate.allow(self.document, obj, hit.get("Component", ""))))
+
+        target = self.xray_snaps.resolve_target(screen, component_filter=gate.currentData() or "")
+        hit = self.xray_snaps.winner_hit
+        snapper = Gui.Snapper
+        if (target is None and snapper.isEnabled("Lock") and
+                any(snapper.isEnabled(mode) for mode in ("Intersection", "Near", "Angle", "Special"))):
+            point = xray_draft.snap(self.view, screen, None, selectable)
+            self.native_grip = True
+            if point is not None and snapper.snapInfo and acquired_draft_snap(True):
+                target, hit = point, snapper.snapInfo
+                self.xray_snaps.show_native(target, snapper.cursorMode)
+        elif self.native_grip:
+            self.clear_grip_marker()
+        if target is not None and hit and selectable(hit):
+            return hit["Object"], hit.get("Component", ""), target
+        for hit in self.view.getObjectsInfo(screen) or ():
+            if selectable(hit):
+                return hit["Object"], hit.get("Component", ""), App.Vector(hit["x"], hit["y"], hit["z"])
+        return None
+
+    def clear_grip_marker(self):
+        snapper = Gui.Snapper
+        if snapper.tracker is not None:
+            snapper.tracker.off()
+        snapper.setCursor()
+        self.native_grip = False
+
+    def clear_xray(self):
+        if self.xray_snaps is not None:
+            self.xray_snaps.close()
+            self.xray_snaps = None
+        if self.native_grip:
+            self.clear_grip_marker()
+
+    def release_move(self, screen, grip):
+        self.panel.grab_move(self, *grip)
+
+    def clear_hover(self):
+        if self.move_snaps is not None:
+            self.move_snaps.close()
+        self.hover_name = self.move_snaps = None
+
     def click(self, callback):
         event = callback.getEvent()
-        if (event.getState() == coin.SoButtonEvent.DOWN
-                and event.getButton() == coin.SoMouseButtonEvent.BUTTON1 and self.active()):
+        if event.getButton() != coin.SoMouseButtonEvent.BUTTON1 or not self.active():
+            return
+        if event.getState() == coin.SoButtonEvent.DOWN:
             value = self.value_at(event)
             if value:
                 callback.setHandled()
                 self.panel.report(value)
 
     def close(self):
+        self.clear_hover()
+        self.clear_xray()
+        if self.move_clicks is not None:
+            self.move_clicks.close()
         for event_type, handle in self.callbacks:
             try:
                 self.view.removeEventCallbackPivy(event_type, handle)
@@ -272,6 +681,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.pointer = None
         self.selection = None
         self.extrusion = None
+        self.fillet = None
         self.measure_menu = False
         self.last_command = None
         self.dwg = DwgImport(self)
@@ -290,9 +700,53 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.entry.returnPressed.connect(self.submit)
         self.entry.installEventFilter(self)
         layout.addWidget(self.history)
-        layout.addWidget(self.entry)
+        input_row = QtWidgets.QHBoxLayout()
+        input_row.addWidget(self.entry, 1)
+        self.selection_filter = SubselectionFilter(self)
+        filter_label = QtWidgets.QLabel("Selezione")
+        filter_label.setBuddy(self.selection_filter)
+        input_row.addWidget(filter_label)
+        input_row.addWidget(self.selection_filter)
+        layout.addLayout(input_row)
         self.setWidget(contents)
         self.update_prompt()
+        mdi = parent.findChild(QtWidgets.QMdiArea)
+        if mdi is not None:
+            mdi.subWindowActivated.connect(self.check_command_view)
+
+    def check_command_view(self, *_):
+        stage = self.pointer or self.selection
+        if stage is not None and stage.move_clicks is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.cancel() if
+                                     stage in (self.pointer, self.selection) and not stage.active() else None)
+
+    def grab_move(self, stage, name, component, point):
+        obj = stage.document.getObject(name)
+        if obj is None:
+            return
+        Gui.Selection.clearSelection()
+        if self.selection_filter.currentData():
+            Gui.Selection.addSelection(obj, component)
+        else:
+            Gui.Selection.addSelection(obj)
+        self.stop_input()
+        self.start_points(editing.MovePoints(stage.document, [name], base=point))
+        self.entry.setFocus()
+
+    def start_axis_move(self, axis):
+        from .cartesian import selection_center
+
+        self.require_document()
+        document = App.ActiveDocument
+        objects = Gui.Selection.getSelection(document.Name)
+        base = selection_center(objects)
+        if base is None or not objects:
+            return
+        self.stop_input()
+        self.show()
+        self.start_points(editing.MovePoints(document, [obj.Name for obj in objects], base=base, axis=axis))
+        self.last_command = "MOVE"
+        self.entry.setFocus()
 
     def report(self, text):
         self.history.appendPlainText(text)
@@ -305,6 +759,8 @@ class CommandPanel(QtWidgets.QDockWidget):
             text = SELECTION_PROMPTS[self.selection.mode]
         elif self.extrusion:
             text = HEIGHT_PROMPT
+        elif self.fillet:
+            text = fillet_radius.prompt("FILLET")
         elif self.measure_menu:
             text = MEASURE_PROMPT
         self.entry.setPlaceholderText(text)
@@ -329,6 +785,9 @@ class CommandPanel(QtWidgets.QDockWidget):
             if self.extrusion:
                 self.finish_extrusion(text)
                 return
+            if self.fillet:
+                self.finish_fillet(text)
+                return
             if self.measure_menu:
                 self.start_measure(text or "D")
                 return
@@ -349,6 +808,12 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument:
                     raise ValueError("Premi Invio dopo EXTRUDE, poi inserisci l'altezza quando richiesta.")
                 self.start_extrusion()
+            elif command in ("SU", "SUBTRACT"):
+                if argument:
+                    raise ValueError("Premi Invio dopo SUBTRACT, poi seleziona i solidi.")
+                self.start_subtraction()
+            elif command in editing.COMMANDS:
+                editing.start(self, command, argument)
             elif command in ("MEA", "MEASUREGEOM"):
                 self.require_document()
                 self.last_command = "MEA"
@@ -360,7 +825,7 @@ class CommandPanel(QtWidgets.QDockWidget):
                     self.report(MEASURE_PROMPT)
             elif command:
                 raise ValueError(f"Comando sconosciuto: {command}. {BASE_PROMPT}")
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, Part.OCCError) as error:
             self.report(str(error))
 
     def start_drawing(self, command):
@@ -368,7 +833,11 @@ class CommandPanel(QtWidgets.QDockWidget):
             raise ValueError("Attendi il completamento dell'apertura DWG.")
         if App.ActiveDocument is None:
             App.newDocument()
-            Gui.activeDocument().activeView().viewTop()
+            view = Gui.activeDocument().activeView()
+            if command in ("BOX", "SPHERE"):
+                view.viewAxonometric()
+            else:
+                view.viewTop()
         self.start_points(Drawing(command, App.ActiveDocument))
         self.last_command = command
 
@@ -400,9 +869,9 @@ class CommandPanel(QtWidgets.QDockWidget):
         else:
             self.start_selection(mode)
 
-    def start_selection(self, mode):
+    def start_selection(self, mode, base_name=None):
         self.require_document()
-        self.selection = SelectionInput(self, mode, App.ActiveDocument, Gui.activeDocument().activeView())
+        self.selection = SelectionInput(self, mode, App.ActiveDocument, Gui.activeDocument().activeView(), base_name)
         self.update_prompt()
         self.report(SELECTION_PROMPTS[mode])
 
@@ -442,6 +911,45 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.report(f"EXTRUDE · Solidi creati: {len(solids)} · Altezza {height:.7g} mm")
         self.stop_input()
 
+    def start_subtraction(self):
+        self.require_document()
+        selection = Gui.Selection.getSelectionEx(App.ActiveDocument.Name)
+        if len(selection) == 1:
+            self.ask_subtraction_tools(selection[0].Object)
+        else:
+            self.start_selection("subtract_base")
+        self.last_command = "SUBTRACT"
+
+    def ask_subtraction_tools(self, base):
+        editing.boolean_shape(base)
+        self.stop_input()
+        Gui.Selection.clearSelection()
+        self.start_selection("subtract_tools", base.Name)
+
+    def ask_fillet_radius(self, document, selection):
+        source, indices = fillet_selection(selection)
+        self.stop_input()
+        self.fillet = document, source.Name, indices
+        self.update_prompt()
+        self.report(self.entry.placeholderText())
+        self.entry.setFocus()
+
+    def finish_fillet(self, text):
+        document, name, indices = self.fillet
+        if App.ActiveDocument != document:
+            self.stop_input()
+            raise ValueError("Il documento attivo è cambiato. Ripeti FILLET.")
+        source = document.getObject(name)
+        if source is None:
+            self.stop_input()
+            raise ValueError("Il solido selezionato è stato rimosso. Ripeti FILLET.")
+        radius = fillet_radius.read(text)
+        result = fillet_edges(document, source, indices, radius)
+        fillet_radius.remember(radius)
+        self.select_result([result])
+        self.report(f"FILLET · Spigoli raccordati: {len(indices)} · Raggio {radius:.7g} mm")
+        self.stop_input()
+
     @staticmethod
     def select_result(objects):
         Gui.Selection.clearSelection()
@@ -464,6 +972,9 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.report(SELECTION_PROMPTS[command.mode])
             return
         try:
+            if command.mode in editing.SELECTION_PROMPTS:
+                editing.confirm(self, command, selection)
+                return
             if command.mode == "region":
                 regions = make_regions(command.document, [item.Object for item in selection])
                 self.select_result(regions)
@@ -471,6 +982,19 @@ class CommandPanel(QtWidgets.QDockWidget):
             elif command.mode == "extrude":
                 self.ask_extrusion_height(command.document, [item.Object for item in selection])
                 return
+            elif command.mode == "subtract_base":
+                if len(selection) != 1:
+                    raise ValueError("Seleziona un solo solido o una sola regione di partenza.")
+                self.ask_subtraction_tools(selection[0].Object)
+                return
+            elif command.mode == "subtract_tools":
+                base = command.document.getObject(command.base_name)
+                if base is None:
+                    self.stop_input()
+                    raise ValueError("Il solido di partenza è stato rimosso. Ripeti SUBTRACT.")
+                result = editing.subtract(command.document, base, [item.Object for item in selection])
+                self.select_result([result])
+                self.report("SUBTRACT · Sottrazione completata.")
             else:
                 shapes = []
                 for item in selection:
@@ -497,23 +1021,26 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.pointer.show_preview()
             self.update_prompt()
             self.report(self.point_command.prompt)
+            if isinstance(self.pointer.dimensions, BoxDimensions):
+                self.pointer.dimensions.sync_stage()
 
     def accept_click(self, pointer, point):
         if self.pointer is not pointer or not pointer.active():
             return
         suffix = f",{point.z:.6g}" if point.z else ""
         self.report(f"> {point.x:.6g},{point.y:.6g}{suffix}")
+        self.entry.setFocus()
         try:
             self.advance(self.point_command.accept_point(point))
         except (ValueError, RuntimeError) as error:
             self.report(str(error))
-        self.entry.setFocus()
 
     def stop_input(self):
         pointer, self.pointer = self.pointer, None
         selection, self.selection = self.selection, None
         self.point_command = None
         self.extrusion = None
+        self.fillet = None
         self.measure_menu = False
         if pointer:
             pointer.close()
@@ -522,7 +1049,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.update_prompt()
 
     def cancel(self):
-        if self.point_command or self.selection or self.extrusion or self.measure_menu:
+        if self.point_command or self.selection or self.extrusion or self.fillet or self.measure_menu:
             self.stop_input()
             self.report("Comando interrotto.")
         elif self.dwg.busy:
@@ -537,6 +1064,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event):
+        self.selection_filter.setCurrentIndex(0)
         self.stop_input()
         super().closeEvent(event)
 
@@ -553,4 +1081,7 @@ class CommandPanel(QtWidgets.QDockWidget):
     def focus_on_drawing(self):
         Gui.activeDocument().activeView().viewTop()
         Gui.activeDocument().activeView().fitAll()
+        if self.dwg.keep_grid:
+            grid_control.Activated(1)
+        grid_control.schedule_refresh()
         self.entry.setFocus()

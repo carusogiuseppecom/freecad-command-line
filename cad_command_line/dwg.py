@@ -30,6 +30,7 @@ class DwgImport(QtCore.QObject):
         self.source = None
         self.temporary = None
         self.cancelled = False
+        self.keep_grid = False
         self.process = QtCore.QProcess(self)
         self.process.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
         self.process.finished.connect(self.finished)
@@ -58,6 +59,10 @@ class DwgImport(QtCore.QObject):
 
         self.source = source
         self.cancelled = False
+        from .grid import grid_control
+
+        _, grid = grid_control.active_grid()
+        self.keep_grid = bool(grid and grid.Visible)
         self.process.setWorkingDirectory(str(folder))
         self.message.emit(f"Conversione DWG in corso · {source.name}")
         self.process.start(str(converter), [working_copy.name, "-o", "output.dxf"])

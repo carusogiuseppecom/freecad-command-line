@@ -1,0 +1,317 @@
+"""Drawing crosshairs and world-axis translation handles in the active 3D view."""
+
+import math
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui, QtWidgets
+
+from .navigation import VIEWER
+from .regions import shape_of
+
+
+AXES = (
+    ("X", App.Vector(1, 0, 0), QtGui.QColor("#fa6262")),
+    ("Y", App.Vector(0, 1, 0), QtGui.QColor("#60d877")),
+    ("Z", App.Vector(0, 0, 1), QtGui.QColor("#67a9ff")),
+)
+OUTLINE = QtGui.QColor(27, 31, 36, 235)
+
+
+def selection_center(objects):
+    bounds = App.BoundBox()
+    for obj in objects:
+        if not hasattr(obj, "Placement"):
+            continue
+        try:
+            box = shape_of(obj).BoundBox
+        except ValueError:
+            box = None
+        if box is not None and box.isValid():
+            bounds.add(box)
+        else:
+            bounds.add(obj.getGlobalPlacement().Base)
+    return bounds.Center if bounds.isValid() else None
+
+
+def screen_axes(view, center=None):
+    inverse = view.getCameraOrientation().inverted()
+    offset_x = offset_y = 0.0
+    if center is not None and view.getCameraType() == "Perspective":
+        position = App.Vector(*view.getCameraNode().position.getValue().getValue())
+        local = inverse.multVec(center - position)
+        if local.z < -1e-8:
+            offset_x, offset_y = local.x / -local.z, local.y / -local.z
+    directions = []
+    for _, axis, _ in AXES:
+        local = inverse.multVec(axis)
+        directions.append((round(local.x + offset_x * local.z, 3),
+                           round(-local.y - offset_y * local.z, 3), local.z >= 0))
+    return tuple(directions)
+
+
+def stroke(painter, start, end, color, width):
+    for ink, size in ((OUTLINE, width + 2), (color, width)):
+        painter.setPen(QtGui.QPen(ink, size, QtCore.Qt.PenStyle.SolidLine,
+                                  QtCore.Qt.PenCapStyle.RoundCap))
+        painter.drawLine(start, end)
+
+
+def crosshair(directions, ratio, snap_icon):
+    size = 51
+    pixmap = QtGui.QPixmap(round(size * ratio), round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    center = QtCore.QPointF(size // 2, size // 2)
+    for (_, _, color), (dx, dy, _) in zip(AXES, directions):
+        length = math.hypot(dx, dy)
+        if length < 0.14:
+            continue
+        unit = QtCore.QPointF(dx / length, dy / length)
+        reach = 22 * min(length, 1)
+        stroke(painter, center + unit * 4, center + unit * reach, color, 1.5)
+        stroke(painter, center - unit * 4, center - unit * reach, color, 1)
+    painter.setPen(QtGui.QPen(OUTLINE, 2.8))
+    painter.drawRect(QtCore.QRectF(center.x()-2.5, center.y()-2.5, 5, 5))
+    painter.setPen(QtGui.QPen(QtGui.QColor("white"), 1))
+    painter.drawRect(QtCore.QRectF(center.x()-2.5, center.y()-2.5, 5, 5))
+    if snap_icon:
+        QtGui.QIcon(snap_icon).paint(painter, QtCore.QRect(35, 34, 15, 15))
+    painter.end()
+    return QtGui.QCursor(pixmap, size // 2, size // 2)
+
+
+class AxisGizmo(QtWidgets.QWidget):
+    RADIUS = 82
+
+    def __init__(self, viewer):
+        super().__init__(viewer)
+        self.setObjectName("CadLineTranslationAxes")
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.setFixedSize(2 * self.RADIUS + 1, 2 * self.RADIUS + 1)
+        self.directions = ()
+        self.hide()
+
+    def place(self, center, directions):
+        self.move(center.x() - self.RADIUS, center.y() - self.RADIUS)
+        if self.directions != directions:
+            self.directions = directions
+            self.update()
+        if self.isHidden():
+            self.show()
+            self.raise_()
+
+    def segments(self):
+        center = QtCore.QPointF(self.RADIUS, self.RADIUS)
+        for axis, (dx, dy, forward) in zip(AXES, self.directions):
+            length = math.hypot(dx, dy)
+            unit = QtCore.QPointF(dx / length, dy / length) if length >= 0.14 else None
+            reach = 35 + 22 * min(1, length)
+            yield axis, center, unit, reach, forward
+
+    def pick(self, point):
+        if not self.isVisible():
+            return None
+        nearest = None
+        best = float("inf")
+        for (_, axis, _), center, unit, reach, _ in self.segments():
+            delta = QtCore.QPointF(point) - center
+            if unit is None:
+                distance = math.hypot(delta.x(), delta.y())
+            else:
+                along = QtCore.QPointF.dotProduct(delta, unit)
+                if not 10 <= along <= reach + 9:
+                    continue
+                distance = abs(delta.x() * unit.y() - delta.y() * unit.x())
+            if distance <= 8 and distance < best:
+                nearest, best = axis, distance
+        return nearest
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        font = painter.font()
+        font.setPixelSize(12)
+        font.setBold(True)
+        painter.setFont(font)
+        for (letter, _, color), center, unit, reach, forward in self.segments():
+            painter.setBrush(color)
+            if unit is None:
+                painter.setPen(QtGui.QPen(OUTLINE, 1.5))
+                painter.drawEllipse(center, 6, 6)
+                if forward:
+                    painter.setBrush(OUTLINE)
+                    painter.drawEllipse(center, 1.7, 1.7)
+                else:
+                    for dx in (-2.5, 2.5):
+                        diagonal = QtCore.QPointF(dx, 2.5)
+                        painter.drawLine(center - diagonal, center + diagonal)
+                label = center + QtCore.QPointF(9, -9)
+            else:
+                tip = center + unit * reach
+                base = tip - unit * 13
+                wing = QtCore.QPointF(-unit.y(), unit.x()) * 5.3
+                stroke(painter, center + unit * 7, base, color, 3)
+                painter.setPen(QtGui.QPen(OUTLINE, 1.1))
+                painter.drawPolygon(QtGui.QPolygonF([tip, base + wing, base - wing]))
+                label = tip + unit * 10
+            path = QtGui.QPainterPath()
+            path.addText(label + QtCore.QPointF(-4, 4), font, letter)
+            painter.setPen(QtGui.QPen(OUTLINE, 2))
+            painter.setBrush(color)
+            painter.drawPath(path)
+            painter.fillPath(path, color)
+
+
+class CartesianTools(QtCore.QObject):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.main = Gui.getMainWindow()
+        self.mdi = self.main.findChild(QtWidgets.QMdiArea)
+        self.canvas = self.view = self.gizmo = None
+        self.saved_cursor = None
+        self.cursor_key = None
+        self.center = None
+        self.dirty = True
+        self.consume_release = False
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        Gui.Selection.addObserver(self)
+        App.addDocumentObserver(self)
+        self.mdi.subWindowActivated.connect(self.schedule_attach)
+        self.schedule_attach()
+
+    def schedule_attach(self, *_):
+        QtCore.QTimer.singleShot(0, self.attach)
+
+    def attach(self):
+        if self.mdi is None:
+            return
+        view = self.main.getActiveWindow()
+        subwindow = self.mdi.activeSubWindow()
+        if subwindow is None or not hasattr(view, "getCameraOrientation"):
+            self.detach()
+            return
+        if view == self.view and self.canvas is not None:
+            return
+        self.detach()
+        viewer = next((w for w in subwindow.findChildren(QtWidgets.QWidget) if w.inherits(VIEWER)), None)
+        if viewer is None:
+            return
+        canvas = next((w for w in viewer.findChildren(QtWidgets.QWidget) if w.inherits("QOpenGLWidget")), viewer)
+        self.view, self.canvas = view, canvas
+        self.gizmo = AxisGizmo(viewer)
+        self.saved_cursor = canvas.cursor() if canvas.testAttribute(QtCore.Qt.WidgetAttribute.WA_SetCursor) else None
+        canvas.installEventFilter(self)
+        canvas.destroyed.connect(self.canvas_destroyed)
+        self.refresh()
+
+    def canvas_destroyed(self, *_):
+        self.canvas = self.gizmo = self.view = None
+        self.cursor_key = self.saved_cursor = self.center = None
+        self.consume_release = False
+        self.dirty = True
+
+    def detach(self):
+        if self.canvas is not None:
+            self.canvas.destroyed.disconnect(self.canvas_destroyed)
+            self.canvas.removeEventFilter(self)
+            self.restore_cursor()
+            self.gizmo.hide()
+            self.gizmo.deleteLater()
+        self.canvas_destroyed()
+
+    def restore_cursor(self):
+        if self.cursor_key is None:
+            return
+        if self.saved_cursor is not None:
+            self.canvas.setCursor(self.saved_cursor)
+        else:
+            self.canvas.unsetCursor()
+        self.cursor_key = None
+
+    def mark_dirty(self, *_):
+        self.dirty = True
+
+    addSelection = removeSelection = clearSelection = setSelection = mark_dirty
+    slotRecomputedDocument = slotUndoDocument = slotRedoDocument = mark_dirty
+
+    def idle(self):
+        panel = self.panel
+        return not any((panel.point_command, panel.selection, panel.extrusion, panel.fillet,
+                        panel.measure_menu, panel.dwg.busy))
+
+    def refresh(self):
+        if self.canvas is None or not self.canvas.isVisible() or self.view != self.main.getActiveWindow():
+            return
+        app = QtWidgets.QApplication
+        buttons = app.mouseButtons()
+        navigation = buttons & (QtCore.Qt.MouseButton.MiddleButton | QtCore.Qt.MouseButton.RightButton)
+        doc = Gui.activeDocument()
+        if navigation or app.activePopupWidget() or app.activeModalWidget() or doc is None or doc.getInEdit():
+            self.restore_cursor()
+            self.gizmo.hide()
+            return
+        directions = screen_axes(self.view)
+        ratio = self.canvas.devicePixelRatioF()
+        snapper = getattr(Gui, "Snapper", None)
+        mode = getattr(snapper, "cursorMode", None) if self.panel.point_command else None
+        snap_icon = snapper.cursors.get(mode) if mode and mode != "passive" else None
+        key = directions, ratio, snap_icon
+        if self.cursor_key != key:
+            self.canvas.setCursor(crosshair(directions, ratio, snap_icon))
+            self.cursor_key = key
+        if not self.idle():
+            self.gizmo.hide()
+            return
+        if self.dirty:
+            self.center = selection_center(Gui.Selection.getSelection(App.ActiveDocument.Name))
+            self.dirty = False
+        if self.center is None:
+            self.gizmo.hide()
+            return
+        x, y = self.view.getPointOnScreen(self.center)
+        center = QtCore.QPoint(round(x / ratio), self.canvas.height() - 1 - round(y / ratio))
+        center = self.canvas.mapTo(self.gizmo.parentWidget(), center)
+        if self.gizmo.parentWidget().rect().contains(center):
+            self.gizmo.place(center, screen_axes(self.view, self.center))
+        else:
+            self.gizmo.hide()
+
+    def eventFilter(self, watched, event):
+        types = QtCore.QEvent.Type
+        kind = event.type()
+        if kind not in (types.MouseButtonPress, types.MouseButtonRelease) or event.button() != QtCore.Qt.MouseButton.LeftButton:
+            return False
+        if kind == types.MouseButtonRelease:
+            if self.consume_release:
+                self.consume_release = False
+                return True
+            return False
+        self.consume_release = False
+        if event.modifiers() or not self.idle() or self.view != self.main.getActiveWindow():
+            return False
+        self.refresh()
+        point = self.gizmo.mapFromGlobal(event.globalPosition().toPoint())
+        axis = self.gizmo.pick(point)
+        if axis is None:
+            return False
+        self.consume_release = True
+        self.panel.start_axis_move(axis)
+        return True
+
+    def close(self):
+        self.timer.stop()
+        self.mdi.subWindowActivated.disconnect(self.schedule_attach)
+        self.mdi = None
+        Gui.Selection.removeObserver(self)
+        App.removeDocumentObserver(self)
+        self.detach()
+        self.deleteLater()
