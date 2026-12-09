@@ -27,16 +27,20 @@ class CommandLineWorkbench(Gui.Workbench):
         from cad_command_line.cartesian import CartesianTools
         from cad_command_line.grid import grid_control
         from cad_command_line.panel import show_panel
+        from cad_command_line.selection_filter import AltClickSelection
 
         self.orbit.enable()
         self.view_menu.enable()
         grid_control.enable()
-        self.cartesian = CartesianTools(show_panel())
+        panel = show_panel()
+        self.cartesian = CartesianTools(panel)
+        self.alt_selection = AltClickSelection(panel)
 
     def Deactivated(self):
         from cad_command_line.grid import grid_control
         from cad_command_line.panel import hide_panel
 
+        self.alt_selection.close()
         self.cartesian.close()
         self.orbit.disable()
         self.view_menu.disable()

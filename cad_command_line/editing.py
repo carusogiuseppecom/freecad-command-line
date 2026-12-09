@@ -23,7 +23,7 @@ SELECTION_PROMPTS = {
     "UNION": "UNION · Seleziona solidi o regioni complanari con Ctrl, poi Invio",
     "TRIM": "TRIM · Seleziona uno o più contorni di taglio, poi Invio",
     "trim_target": "TRIM · Clicca sul tratto di bordo da eliminare, poi Invio",
-    "MOVE": "MOVE · Clicca un punto dell’oggetto per afferrarlo, oppure seleziona più oggetti con Ctrl e premi Invio",
+    "MOVE": "MOVE · Clicca per afferrare un oggetto, oppure seleziona con Alt+clic o Ctrl+clic e premi Invio",
     "MIRROR": "MIRROR · Seleziona gli oggetti da specchiare e premi Invio",
     "MIRROR3D": "MIRROR3D · Seleziona gli oggetti da specchiare e premi Invio",
     "FILLET": "FILLET · Seleziona due bordi 2D o gli spigoli di un solido con Ctrl, poi Invio",
@@ -33,13 +33,14 @@ SELECTION_PROMPTS = {
 
 
 @contextmanager
-def transaction(document, name):
+def transaction(document, name, *, recompute=True):
     if App.ActiveDocument != document:
         raise ValueError("Il documento attivo è cambiato. Ripeti il comando.")
     document.openTransaction(name)
     try:
         yield
-        document.recompute()
+        if recompute:
+            document.recompute()
         document.commitTransaction()
     except Exception:
         document.abortTransaction()
@@ -131,21 +132,42 @@ def get_objects(document, names):
 
 
 def move(document, sources, delta):
+    from .move_preview import parent_placement
+
     if delta.Length < TOLERANCE:
         raise ValueError("Scegli una destinazione diversa dal punto base.")
-    with transaction(document, "MOVE"):
-        for obj in sources:
-            if not hasattr(obj, "Placement") or "ReadOnly" in obj.getEditorMode("Placement"):
-                raise ValueError(f"La posizione di {obj.Label} è vincolata.")
-            parent = obj.getParentGeoFeatureGroup()
-            while parent is not None and parent not in sources:
-                parent = parent.getParentGeoFeatureGroup()
-            if parent is not None:
-                continue
-            placement = obj.Placement
-            parent_rotation = obj.getGlobalPlacement().Rotation * placement.Rotation.inverted()
-            placement.Base += parent_rotation.inverted().multVec(delta)
-            obj.Placement = placement
+    translations = []
+    for obj in sources:
+        parent = obj.getParentGeoFeatureGroup()
+        while parent is not None and parent not in sources:
+            parent = parent.getParentGeoFeatureGroup()
+        if parent is not None:
+            continue
+        if not hasattr(obj, "Placement") or "ReadOnly" in obj.getEditorMode("Placement"):
+            raise ValueError(f"La posizione di {obj.Label} è vincolata.")
+        previous = App.Placement(obj.Placement)
+        local_delta = parent_placement(obj).Rotation.inverted().multVec(delta)
+        updated = App.Placement(previous)
+        updated.Base = previous.Base + local_delta
+        translations.append((obj, previous, updated))
+    if not translations:
+        raise ValueError("Seleziona almeno un oggetto da spostare.")
+
+    # Draft recomputes Start/End from Placement. Recording those derived
+    # writes in the same undo step can restore one endpoint in the wrong frame.
+    with transaction(document, "MOVE", recompute=False):
+        for obj, _, updated in translations:
+            obj.Placement = updated
+    try:
+        document.recompute()
+    except Exception:
+        if document.UndoMode and document.UndoNames[:1] == ["MOVE"]:
+            document.undo()
+        else:
+            for obj, previous, _ in translations:
+                obj.Placement = previous
+        document.recompute()
+        raise
 
 
 def mirror(document, sources, origin, normal):
@@ -316,7 +338,7 @@ class MovePoints:
             return f"MOVE · Asse {label} · Indica il verso, digita la distanza in mm e premi Invio, oppure clicca"
         if self.last_point is None:
             return "MOVE · Scegli il punto base sull’oggetto"
-        return "MOVE · Clicca la destinazione o indica il verso e digita la distanza in mm (F8 per Orto)"
+        return "MOVE · Clicca la destinazione o indica il verso e digita i mm · P perpendicolare, F8 Orto"
 
     def aim(self, point):
         if self.last_point is not None:
@@ -496,7 +518,10 @@ def confirm(panel, stage, selection):
             panel.entry.setFocus()
             return
     elif mode == "MOVE":
-        command = MovePoints(document, names)
+        from .selection_filter import selected_objects
+
+        moving = selected_objects(document, whole_bodies=True)
+        command = MovePoints(document, [obj.Name for obj in moving])
     elif mode.startswith("FILLET"):
         if mode == "FILLETEDGE" or (mode == "FILLET" and shape_of(objects[0]).Solids):
             panel.ask_fillet_radius(document, selection)

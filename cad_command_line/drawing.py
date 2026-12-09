@@ -2,13 +2,14 @@ import math
 
 import Draft
 import FreeCAD as App
+import Part
 
 
 ALIASES = {
     "L": "LINE", "LINE": "LINE",
     "C": "CIRCLE", "CIRCLE": "CIRCLE",
     "REC": "RECTANG", "RECTANG": "RECTANG", "RECTANGLE": "RECTANG",
-    "RECREG": "RECREG",
+    "RECREG": "RECREG", "POLYREG": "POLYREG",
     "BOX": "BOX",
     "SPHERE": "SPHERE", "SFERA": "SPHERE",
 }
@@ -36,11 +37,21 @@ def coordinates(text, reference, *, allow_z=False):
     body = text[1:] if relative else text
     if "<" in body:
         parts = body.split("<")
-        if len(parts) != 2:
+        if len(parts) not in ((2, 3) if allow_z else (2,)):
             raise ValueError("Usa la forma @distanza<angolo.")
-        distance, degrees = map(number, parts)
-        angle = math.radians(degrees)
-        point = App.Vector(distance * math.cos(angle), distance * math.sin(angle), 0)
+        distance = number(parts[0])
+        angle_z = parts[1].split(",")
+        angle = math.radians(number(angle_z[0]))
+        z = 0.0
+        if len(angle_z) == 2 and allow_z and len(parts) == 2:
+            z = number(angle_z[1])
+        elif len(angle_z) != 1:
+            raise ValueError("Usa distanza<angolo,quota per un punto cilindrico 3D.")
+        if len(parts) == 3:
+            elevation = math.radians(number(parts[2]))
+            z = distance * math.sin(elevation)
+            distance *= math.cos(elevation)
+        point = App.Vector(distance * math.cos(angle), distance * math.sin(angle), z)
     else:
         parts = body.split(",")
         if len(parts) not in (2, 3):
@@ -72,10 +83,12 @@ class Drawing:
         self.points = []
         self.diameter = False
         self.sides = []
-        self.project_to_xy = command not in ("BOX", "SPHERE", "RECREG")
+        self.project_to_xy = command not in ("LINE", "BOX", "SPHERE", "RECREG", "POLYREG")
+        self.line_segments = []
+        self.line_cursor = None
         self.box_axes = BOX_AXES["XY"]
         self.preferred_normal = 2
-        self.box_plane_locked = command == "RECREG"
+        self.box_plane_locked = command in ("RECREG", "POLYREG")
 
     @property
     def side_labels(self):
@@ -107,15 +120,38 @@ class Drawing:
 
     @property
     def last_point(self):
+        if self.command == "LINE" and self.points and self.document == App.ActiveDocument:
+            # Undo/Redo can run outside the command while waiting for the next point.
+            count = len(self.points) - 1
+            while count:
+                name, obj, _ = self.line_segments[count - 1]
+                if self.document.getObject(name) is obj:
+                    break
+                self.points.pop()
+                count -= 1
+            for name, obj, end in self.line_segments[count:]:
+                if self.document.getObject(name) is not obj:
+                    break
+                self.points.append(end)
         return self.points[-1] if self.points else None
 
     @property
     def prompt(self):
-        if self.command == "LINE":
+        if self.command == "POLYREG":
             if not self.points:
+                plane = "".join("XYZ"[axis] for axis in self.box_axes[:2])
+                return f"POLYREG · Piano {plane} · Primo vertice oppure XY/XZ/YZ per scegliere il piano"
+            options = "U per togliere l'ultimo vertice"
+            if len(self.points) >= 3:
+                options += ", C per chiudere"
+            return f"POLYREG · Vertice successivo ({options})"
+        if self.command == "LINE":
+            if self.last_point is None:
                 return "LINE · Primo punto"
-            options = "Invio per terminare, C per chiudere" if len(self.points) > 2 else "Invio per terminare"
-            return f"LINE · Punto successivo ({options})"
+            options = "P perpendicolare, Invio termina, U annulla l’ultimo segmento"
+            if len(self.points) > 2:
+                options += ", C chiude"
+            return f"LINE · Punto successivo o distanza lungo il cursore ({options})"
         if self.side_labels:
             if not self.points:
                 if self.command == "RECREG":
@@ -137,34 +173,40 @@ class Drawing:
 
     def feed(self, text):
         """Advance the command. Return True when it has finished."""
-        choose_plane = self.command == "BOX" or (self.command == "RECREG" and not self.points)
+        choose_plane = self.command == "BOX" or (self.command in ("RECREG", "POLYREG") and not self.points)
         if choose_plane and text.upper() in ("XY", "YX", "XZ", "ZX", "YZ", "ZY"):
             self.box_axes = BOX_AXES["".join(sorted(text.upper()))]
             self.lock_box_plane()
             return False
-        if self.command == "LINE" and self.points:
-            if not text:
+        if self.command == "POLYREG":
+            if text.upper() in ("U", "UNDO"):
+                if self.points:
+                    self.points.pop()
+                return False
+            if text.upper() in ("C", "CLOSE", "CHIUDI"):
+                if len(self.points) < 3:
+                    raise ValueError("Scegli almeno tre vertici distinti prima di chiudere la regione.")
+                self.created_region = self._create(self._polygon_region)
+                self.result = f"POLYREG · Regione creata con {len(self.points)} vertici."
                 return True
-            if text.upper() in ("C", "CLOSE", "CHIUDI") and len(self.points) > 2:
-                if (self.last_point - self.points[0]).Length > TOLERANCE:
-                    self._create(Draft.make_line, self.last_point, self.points[0])
-                return True
+        if self.command == "LINE":
+            return self._line_input(text)
         if self.side_labels and self.points and text:
             # A comma in the first entry can denote an absolute XY corner.
             scalar = self.sides and not any(c in text for c in "<@") and text.count(",") <= 1
             if scalar or not any(c in text for c in ",<@"):
                 return self.accept_dimensions([*self.sides, number(text.replace(",", "."))])
-        if self.command in ("CIRCLE", "SPHERE") and self.points:
+        if self.command == "SPHERE" and self.points:
             if text.upper() in ("D", "DIAMETER", "DIAMETRO"):
                 self.diameter = True
                 return False
             if text and not any(separator in text for separator in (",", "<", "@")):
                 distance = number(text)
-                self._round(distance / 2 if self.diameter else distance)
+                self._sphere(distance / 2 if self.diameter else distance)
                 return True
         if not text:
             return False
-        if self.command == "RECREG" and text.count(",") < 2:
+        if self.command in ("RECREG", "POLYREG") and text.count(",") < 2:
             # Two coordinates are local to the selected plane. A full X,Y,Z
             # triple sets the elevation of the first corner in world space.
             a, b, normal = self.box_axes
@@ -177,6 +219,11 @@ class Drawing:
             point = App.Vector(*values)
         else:
             point = coordinates(text, self.last_point, allow_z=not self.project_to_xy)
+            if self.command == "POLYREG" and self.points:
+                axis = self.box_axes[2]
+                elevation = self.points[0][axis]
+                if abs(point[axis] - elevation) > TOLERANCE:
+                    raise ValueError(f"Il vertice deve appartenere al piano della regione ({'XYZ'[axis]} = {elevation:g} mm).")
         if self.command == "BOX":
             if self.last_point is None:
                 self.preferred_normal = 2
@@ -186,24 +233,77 @@ class Drawing:
         return self.accept_point(point)
 
     def accept_point(self, point):
+        if self.command == "LINE":
+            if self.document != App.ActiveDocument:
+                raise ValueError("Il documento attivo è cambiato. Ripeti LINE.")
+            if not all(math.isfinite(value) for value in point):
+                raise ValueError("Inserisci coordinate finite.")
+            start = self.last_point
+            end = App.Vector(point)
+            if start is not None:
+                if (end - start).Length <= TOLERANCE:
+                    raise ValueError("Il punto successivo deve essere diverso dal precedente.")
+                obj = self._create(Draft.make_line, start, end)
+                self.line_segments[len(self.points) - 1:] = [(obj.Name, obj, end)]
+            self.points.append(end)
+            return False
+        if self.command == "POLYREG":
+            if not all(math.isfinite(value) for value in point):
+                raise ValueError("Il vertice deve avere coordinate finite.")
+            point = self._point_on_polygon_plane(point)
+            if any((point - previous).Length <= TOLERANCE for previous in self.points):
+                raise ValueError("Vertice già presente. Scegli un altro punto o digita C per chiudere.")
+            self.points.append(point)
+            return False
         if not self.points:
             self.points.append(point)
             return False
         start = self.last_point
-        if self.command == "LINE":
-            if (point - start).Length <= TOLERANCE:
-                raise ValueError("Il punto successivo deve essere diverso dal precedente.")
-            self._create(Draft.make_line, start, point)
-            self.points.append(point)
-            return False
-        if self.command in ("CIRCLE", "SPHERE"):
+        if self.command == "SPHERE":
             distance = (point - start).Length
-            self._round(distance / 2 if self.diameter else distance)
+            self._sphere(distance / 2 if self.diameter else distance)
             return True
         values = self.cursor_dimensions(point)
         if self.command == "BOX" and len(self.sides) < 2:
             values = values[:2]
         return self.accept_dimensions(values)
+
+    def aim(self, point):
+        self.line_cursor = App.Vector(point) if point is not None else None
+
+    def _line_input(self, text):
+        if self.document != App.ActiveDocument:
+            raise ValueError("Il documento attivo è cambiato. Ripeti LINE.")
+        start = self.last_point
+        if not text:
+            return True
+        if text.upper() in ("U", "UNDO"):
+            if len(self.points) < 2:
+                raise ValueError("Nessun segmento di questa LINE da annullare.")
+            name, _, _ = self.line_segments[len(self.points) - 2]
+            self.document.openTransaction("LINE · Annulla segmento")
+            try:
+                self.document.removeObject(name)
+                self.document.recompute()
+                self.document.commitTransaction()
+            except Exception:
+                self.document.abortTransaction()
+                raise
+            self.points.pop()
+            return False
+        if text.upper() in ("C", "CLOSE", "CHIUDI"):
+            if len(self.points) < 3:
+                raise ValueError("Servono almeno due segmenti prima di chiudere LINE.")
+            if (start - self.points[0]).Length > TOLERANCE:
+                self.accept_point(self.points[0])
+            return True
+        if start is not None and not any(separator in text for separator in ",<@"):
+            distance = number(text)
+            if self.line_cursor is None or (self.line_cursor - start).Length <= TOLERANCE:
+                raise ValueError("Indica la direzione con il mouse prima di inserire la distanza.")
+            direction = self.line_cursor - start
+            return self.accept_point(start + direction * (distance / direction.Length))
+        return self.accept_point(coordinates(text, start, allow_z=True))
 
     def cursor_dimensions(self, point):
         delta = point - self.last_point
@@ -244,8 +344,17 @@ class Drawing:
         if self.last_point is None:
             return ()
         start = self.last_point
+        if self.command == "POLYREG":
+            outline = list(self.points)
+            if point is not None:
+                point = self._point_on_polygon_plane(point)
+                if (point - start).Length > TOLERANCE:
+                    outline.append(point)
+            if len(outline) >= 3 and (outline[-1] - outline[0]).Length > TOLERANCE:
+                outline.append(outline[0])
+            return outline
         if self.command == "LINE":
-            return (start, point)
+            return (start, point) if point is not None else ()
         if self.side_labels:
             return self.preview_dimensions(self.cursor_dimensions(point))
         radius = (point - start).Length / (2 if self.diameter else 1)
@@ -269,13 +378,10 @@ class Drawing:
         base = rectangle_corners(start, start + App.Vector(dx, dy, 0))
         return (*base, start)
 
-    def _round(self, radius):
+    def _sphere(self, radius):
         if not math.isfinite(radius) or radius <= TOLERANCE:
             raise ValueError("Il raggio deve essere maggiore di zero.")
-        if self.command == "SPHERE":
-            self._create(self._primitive, "Sphere", self.last_point, Radius=radius)
-        else:
-            self._create(Draft.make_circle, radius, placement=self._placement(self.last_point), face=False)
+        self._create(self._primitive, "Sphere", self.last_point, Radius=radius)
 
     def _rectangular_region(self, corner, values):
         x = App.Vector(*self.extents([1, 0]))
@@ -283,6 +389,26 @@ class Drawing:
         region = self.document.addObject("Part::Plane", "Region")
         region.Length, region.Width = abs(values[0]), abs(values[1])
         region.Placement = App.Placement(corner, App.Rotation(x, y, x.cross(y), "XYZ"))
+        return region
+
+    def _point_on_polygon_plane(self, point):
+        if not self.points:
+            return App.Vector(point)
+        values = list(point)
+        normal = self.box_axes[2]
+        values[normal] = self.points[0][normal]
+        return App.Vector(*values)
+
+    def _polygon_region(self):
+        try:
+            face = Part.Face(Part.makePolygon([*self.points, self.points[0]]))
+            valid = face.isValid() and face.Area > TOLERANCE ** 2
+        except Part.OCCError:
+            valid = False
+        if not valid:
+            raise ValueError("Il contorno deve avere area positiva e lati senza incroci o sovrapposizioni. Usa U per correggerlo.")
+        region = self.document.addObject("Part::Feature", "Region")
+        region.Shape = face
         return region
 
     def _primitive(self, kind, corner, **dimensions):
@@ -308,6 +434,7 @@ class Drawing:
             if obj.Shape.isNull():
                 raise RuntimeError("FreeCAD non ha generato una geometria valida.")
             self.document.commitTransaction()
+            return obj
         except Exception:
             self.document.abortTransaction()
             raise

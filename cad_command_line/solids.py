@@ -16,7 +16,7 @@ def _region_faces(shape):
     raise ValueError("Seleziona regioni piane, anche riunite con UNION.")
 
 
-def extrusion_profiles(document, sources):
+def extrusion_geometry(document, sources):
     if App.ActiveDocument != document or any(source.Document != document for source in sources):
         raise ValueError("Il documento attivo è cambiato. Ripeti EXTRUDE.")
     if not sources:
@@ -24,15 +24,25 @@ def extrusion_profiles(document, sources):
 
     profiles = []
     for source in sources:
-        shape = shape_of(source)
+        shape = getattr(source, "Shape", None)
+        if shape is None or shape.isNull():
+            raise ValueError(f"{source.Label} non contiene una regione da estrudere.")
+        parent = source.getParentGeoFeatureGroup()
+        if parent is not None:
+            shape = shape.copy()
+            shape.Placement = parent.getGlobalPlacement() * shape.Placement
         faces = _region_faces(shape)
         if not faces or shape.findPlane() is None or not shape.isValid():
             raise ValueError(f"{source.Label} non è una regione piana. Crea prima la faccia con REGION.")
         normal = faces[0].normalAt(0, 0)
         # A horizontal profile always extrudes towards +Z for a positive height.
         flip = normal.z < 0 and math.hypot(normal.x, normal.y) <= TOLERANCE
-        profiles.append((source, flip))
+        profiles.append((source, faces, -normal if flip else normal, flip))
     return profiles
+
+
+def extrusion_profiles(document, sources):
+    return [(source, flip) for source, _, _, flip in extrusion_geometry(document, sources)]
 
 
 def extrude_regions(document, sources, height):
@@ -46,8 +56,14 @@ def extrude_regions(document, sources, height):
         for source, flip in profiles:
             solid = document.addObject("Part::Extrusion", "Extrude")
             container = source.getParentGeoFeatureGroup()
-            if container is not None and container.TypeId == "App::Part":
-                container.addObject(solid)
+            if container is not None:
+                # Part::Extrusion evaluates the base in its parent's frame.
+                # A Part feature lives beside a Body, so carry the Body's pose.
+                if container.isDerivedFrom("PartDesign::Body"):
+                    solid.Placement = container.Placement
+                    container = container.getParentGeoFeatureGroup()
+                if container is not None and container.isDerivedFrom("App::Part"):
+                    container.addObject(solid)
             solid.Base = source
             solid.DirMode = "Normal"
             solid.LengthFwd = abs(height)

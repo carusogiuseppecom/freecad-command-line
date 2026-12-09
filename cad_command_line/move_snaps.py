@@ -10,7 +10,8 @@ import Part
 from draftutils import params
 from pivy import coin
 
-from .regions import shape_of
+from .move_preview import parent_placement
+from .reference_edge import pickable_hit, reference_for_grip, visible_at, world_shape
 from .view_styles import _model_root, is_xray
 
 
@@ -25,6 +26,11 @@ def _enabled_modes():
     if "Lock" not in active:
         return set()
     return set(_SYMBOLS) if active == {"Lock"} else active.intersection(_SYMBOLS)
+
+
+def _large_shape(shape):
+    return (shape.countElement("Edge") > _WHOLE_SHAPE_LIMIT or
+            shape.countElement("Vertex") > 2 * _WHOLE_SHAPE_LIMIT)
 
 
 class Grip(NamedTuple):
@@ -139,6 +145,8 @@ class MoveSnaps:
         self.screen_bounds = []
         self.bounds_xray = False
         self.indexes = OrderedDict()
+        self.midpoint_key = None
+        self.midpoint_edge = None
         self.winner_hit = None
         App.addDocumentObserver(self)
         Gui.addDocumentObserver(self)
@@ -157,21 +165,24 @@ class MoveSnaps:
     def invalidate_bounds(self):
         self.world_bounds = None
         self.recent_target = []
+        self.midpoint_key = None
+        self.midpoint_edge = None
 
     def invalidate(self, obj):
-        if not isinstance(obj, App.DocumentObject) or obj.Document != self.document:
+        if not isinstance(obj, App.DocumentObject):
             return
         self.invalidate_bounds()
-        for cache in (self.cache, self.indexes):
-            for key in list(cache):
-                if obj.Name in key[:3] or obj.Name in key[2].split("."):
-                    del cache[key]
+        # A link's displayed shape can change when a dependency changes in
+        # another document. Both short-lived caches are rebuilt on demand.
+        self.cache.clear()
+        self.indexes.clear()
 
     slotCreatedObject = slotDeletedObject = invalidate
 
     def slotChangedObject(self, obj, prop):
         if isinstance(obj, App.DocumentObject):
-            if prop in ("Shape", "Placement", "LinkPlacement", "LinkedObject", "Group", "Visibility", "Selectable"):
+            if prop in ("Shape", "Placement", "LinkPlacement", "LinkedObject", "Group",
+                        "Visibility", "Selectable", "Scale", "ScaleVector", "LinkTransform"):
                 self.invalidate(obj)
         elif prop in ("Visibility", "Selectable"):
             # A GUI observer also receives providers with no attached Object
@@ -240,8 +251,7 @@ class MoveSnaps:
         shape = getattr(obj, "Shape", None)
         if shape is None or shape.isNull():
             return []
-        detail = not full and (shape.countElement("Edge") > _WHOLE_SHAPE_LIMIT or
-                               shape.countElement("Vertex") > 2 * _WHOLE_SHAPE_LIMIT)
+        detail = not full and _large_shape(shape)
         if detail and hit is None:
             return []
         component = hit["Component"] if detail else ""
@@ -250,10 +260,8 @@ class MoveSnaps:
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        if hit and hit.get("ParentObject") is not None and owner[2]:
-            whole = Part.getShape(hit["ParentObject"], owner[2], noElementMap=True)
-        else:
-            whole = shape_of(obj)
+        root = self.document.getObject(owner[1]) if owner[1] else obj
+        whole = world_shape(root, owner[2])
         shape = whole.getElement(component) if detail else whole
         if detail and shape.countElement("Edge") > _WHOLE_SHAPE_LIMIT:
             return []
@@ -263,7 +271,7 @@ class MoveSnaps:
             self.cache.popitem(last=False)
         return points
 
-    def _hit_points(self, position, base, radius):
+    def _hit_points(self, position, base, radius, modes, component_filter):
         hits = self.view.getObjectsInfo(tuple(position), radius) or ()
         hits = [h for h in hits if self._source_hit(h) == base and h.get("Object")]
         if not hits:
@@ -280,7 +288,36 @@ class MoveSnaps:
         obj = self.document.getObject(hit["Object"])
         if obj is None or not getattr(obj.ViewObject, "Selectable", True):
             return None, []
-        return obj, self._points(obj, hit)
+        points = self._points(obj, hit)
+        if not base and len(hits) > 1:
+            # A coplanar wire can appear after a face in Coin's pick list.
+            # Include its nearby grips when they are visible at their pixel.
+            owner = self._owner(obj, hit)
+            seen = {owner}
+            extra = []
+            direction = self.view.getViewDirection()
+            for other in hits:
+                candidate = self.document.getObject(other["Object"])
+                if candidate is None:
+                    continue
+                other_owner = self._owner(candidate, other)
+                if other_owner in seen or not self.accepts_hit(other, False):
+                    continue
+                seen.add(other_owner)
+                projected = self._project(self._points(candidate, other), modes, component_filter)
+                for (x, y), (depth, grip) in projected.items():
+                    if (x - position[0]) ** 2 + (y - position[1]) ** 2 > radius ** 2:
+                        continue
+                    front = self.view.getObjectInfo((x, y))
+                    if front:
+                        hit_point = App.Vector(front["x"], front["y"], front["z"])
+                        pixel_size = (self.view.getPoint(x + 1, y) - self.view.getPoint(x, y)).Length
+                        if depth - direction.dot(hit_point) > max(1e-7, pixel_size):
+                            continue
+                    extra.append(grip)
+            if extra:
+                points = points + extra  # Keep the primary object's cached list intact.
+        return obj, points
 
     def _target_bounds(self, through=False):
         bounds = []
@@ -317,8 +354,8 @@ class MoveSnaps:
                         box.add(edge.Curve.Center)
             corners = [App.Vector(*xyz) for xyz in product((box.XMin, box.XMax), (box.YMin, box.YMax),
                                                            (box.ZMin, box.ZMax))]
-            if hasattr(obj, "getGlobalPlacement") and hasattr(obj, "Placement"):
-                transform = obj.getGlobalPlacement() * obj.Placement.inverse()
+            transform = parent_placement(obj)
+            if not transform.isIdentity():
                 corners = [transform.multVec(corner) for corner in corners]
             bounds.append((obj.Name, corners))
         return bounds
@@ -383,6 +420,46 @@ class MoveSnaps:
         """Pick any eligible model point, including before the first corner of a BOX."""
         return self._resolve(position, base=False, component_filter=component_filter)
 
+    def midpoint_reference(self, screen):
+        """Find an enabled edge midpoint on the source or any nearby visible instance."""
+        if "Midpoint" not in _enabled_modes():
+            return None
+        screen = tuple(screen)
+        radius = max(2, params.get_param("snapRange"))
+        through = is_xray(self.view)
+        direction = self.view.getViewDirection()
+        ranked = []
+        seen = set()
+        large = {}
+        for hit in self.view.getObjectsInfo(screen, radius) or ():
+            if not pickable_hit(self.document, hit):
+                continue
+            obj = self.document.getObject(hit["Object"])
+            if obj is None or not hasattr(obj, "Shape"):
+                continue
+            owner = self._owner(obj, hit)
+            if obj.Name not in large:
+                large[obj.Name] = _large_shape(obj.Shape)
+            key = (*owner, hit["Component"] if large[obj.Name] else "")
+            if key in seen:
+                continue
+            seen.add(key)
+            for grip in self._points(obj, hit):
+                if grip.kind != "Midpoint":
+                    continue
+                x, y = self.view.getPointOnScreen(grip.point)
+                distance = (x - screen[0]) ** 2 + (y - screen[1]) ** 2
+                if distance <= radius ** 2:
+                    ranked.append((distance, direction.dot(grip.point), grip))
+        for _, _, grip in sorted(ranked, key=lambda entry: entry[:2]):
+            if visible_at(self.view, grip.point, through):
+                key = grip.name, grip.parent, grip.prefix, grip.component
+                if self.midpoint_key != key:
+                    self.midpoint_edge = reference_for_grip(self.document, grip)
+                    self.midpoint_key = key
+                return self.midpoint_edge
+        return None
+
     def _resolve(self, position, base, component_filter=""):
         self.winner_hit = None
         modes = _enabled_modes()
@@ -392,7 +469,7 @@ class MoveSnaps:
         radius = max(2, params.get_param("snapRange"))
         if is_xray(self.view):
             return self._resolve_xray(position, base, modes, radius, component_filter)
-        obj, points = self._hit_points(position, base, radius)
+        obj, points = self._hit_points(position, base, radius, modes, component_filter)
         if base:
             # Show all the handles of a small selection as soon as the user
             # begins picking. Large selections are explored under the pointer.

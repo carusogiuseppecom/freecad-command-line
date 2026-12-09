@@ -6,8 +6,10 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
+from .move_preview import parent_placement
 from .navigation import VIEWER
-from .regions import shape_of
+from .reference_edge import world_shape
+from .selection_filter import selected_objects
 
 
 AXES = (
@@ -23,14 +25,12 @@ def selection_center(objects):
     for obj in objects:
         if not hasattr(obj, "Placement"):
             continue
-        try:
-            box = shape_of(obj).BoundBox
-        except ValueError:
-            box = None
+        shape = getattr(obj, "Shape", None)
+        box = world_shape(obj).BoundBox if shape is not None and not shape.isNull() else None
         if box is not None and box.isValid():
             bounds.add(box)
         else:
-            bounds.add(obj.getGlobalPlacement().Base)
+            bounds.add(parent_placement(obj).multVec(obj.Placement.Base))
     return bounds.Center if bounds.isValid() else None
 
 
@@ -267,7 +267,7 @@ class CartesianTools(QtCore.QObject):
 
     def idle(self):
         panel = self.panel
-        return not any((panel.point_command, panel.selection, panel.extrusion, panel.fillet,
+        return not any((panel.point_command, panel.selection, panel.fillet,
                         panel.measure_menu, panel.dwg.busy))
 
     def refresh(self):
@@ -296,7 +296,7 @@ class CartesianTools(QtCore.QObject):
             anchor = command.last_point
         elif self.idle():
             if self.dirty:
-                self.center = selection_center(Gui.Selection.getSelection(App.ActiveDocument.Name))
+                self.center = selection_center(selected_objects(App.ActiveDocument, whole_bodies=True))
                 self.dirty = False
             anchor = self.center
         else:
