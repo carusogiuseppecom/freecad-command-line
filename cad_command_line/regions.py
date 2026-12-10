@@ -7,15 +7,12 @@ from .drawing import TOLERANCE
 
 
 def shape_of(obj):
+    from .reference_edge import world_shape
+
     shape = getattr(obj, "Shape", None)
     if shape is None or shape.isNull():
         raise ValueError(f"{obj.Label} non contiene geometria utilizzabile.")
-    if hasattr(obj, "Placement") and hasattr(obj, "getGlobalPlacement"):
-        parent_transform = obj.getGlobalPlacement() * obj.Placement.inverse()
-        if not parent_transform.isIdentity():
-            shape = shape.copy()
-            shape.Placement = parent_transform * shape.Placement
-    return shape
+    return world_shape(obj)
 
 
 def planar_faces(shapes):

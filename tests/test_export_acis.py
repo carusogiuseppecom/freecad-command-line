@@ -37,6 +37,12 @@ class ExportAcisTests(unittest.TestCase):
         void = Part.makeSphere(2, App.Vector(4, 4, 4))
         self.assert_solid_round_trip(block.cut(void).Solids[0])
 
+    def test_partial_torus_in_mirrored_frame_keeps_trimmed_side(self):
+        axial = App.Vector(0, 0, 1)
+        section = Part.makeTorus(9, 2, App.Vector(), axial, 10, 60, 130)
+        mirrored = section.mirror(App.Vector(), axial)
+        self.assert_solid_round_trip(mirrored)
+
     def test_annular_region_has_two_exact_circular_boundaries(self):
         outer = Part.Wire(Part.makeCircle(5))
         inner = Part.Wire(Part.makeCircle(3)).reversed()

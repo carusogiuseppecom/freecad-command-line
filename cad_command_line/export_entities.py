@@ -29,7 +29,7 @@ def _draft_type(obj):
 
 
 def _container(obj):
-    return (obj.TypeId == "App::Part" or obj.isDerivedFrom("App::DocumentObjectGroup")
+    return (obj.isDerivedFrom("App::Part") or obj.isDerivedFrom("App::DocumentObjectGroup")
             or _draft_type(obj) == "Layer")
 
 

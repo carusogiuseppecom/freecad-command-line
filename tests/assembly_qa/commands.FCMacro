@@ -1,0 +1,74 @@
+"""Run with a dedicated FreeCAD process and a disposable user profile."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import sys
+import tempfile
+import traceback
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    root = Path(os.environ.get("FCL_ASSEMBLY_MODULE", here.parents[1]))
+    suite = os.environ.get("FCL_ASSEMBLY_SUITE", "drawing_measure")
+    if suite not in ("drawing_measure", "exchange", "modeling", "transforms"):
+        raise ValueError(suite)
+    work = Path(os.environ["FCL_ASSEMBLY_QA_OUTPUT"]).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    source = Path(App.getResourceDir()) / "examples" / "AssemblyExample.FCStd"
+    records = {}
+    report = work / (suite + ".json")
+    if App.listDocuments():
+        raise RuntimeError("Run in a dedicated FreeCAD session with no open documents.")
+
+    def check(label, test):
+        try:
+            records[label] = {"ok": True, "detail": test()}
+        except Exception:
+            records[label] = {"ok": False, "detail": traceback.format_exc()}
+        report.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    with tempfile.TemporaryDirectory(prefix=suite + "-", dir=work) as directory:
+        scratch = Path(directory)
+        try:
+            Gui.activateWorkbench("PartWorkbench")
+            if "CommandLineWorkbench" in Gui.listWorkbenches():
+                Gui.removeWorkbench("CommandLineWorkbench")
+            for entry in list(sys.modules):
+                if entry == "cad_command_line" or entry.startswith("cad_command_line."):
+                    del sys.modules[entry]
+            sys.path.insert(0, str(root))
+            runpy.run_path(str(root / "InitGui.py"))
+            test = runpy.run_path(str(here / (suite + ".py")))["run"]
+            if suite in ("modeling", "transforms"):
+                Gui.activateWorkbench("AssemblyWorkbench")
+                if suite == "modeling":
+                    test(work)
+                else:
+                    test(source, work)
+            else:
+                doc = App.openDocument(str(shutil.copy(source, scratch)))
+                Gui.activateWorkbench("CommandLineWorkbench")
+                Gui.updateGui()
+                if suite == "exchange":
+                    test(doc, check, scratch)
+                else:
+                    test(doc, check)
+            (work / "completed").touch()
+        except Exception:
+            records["suite"] = {"ok": False, "detail": traceback.format_exc()}
+            report.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+        finally:
+            for name in list(App.listDocuments()):
+                App.closeDocument(name)
+    QtCore.QTimer.singleShot(100, Gui.getMainWindow().close)
+
+
+QtCore.QTimer.singleShot(350, main)

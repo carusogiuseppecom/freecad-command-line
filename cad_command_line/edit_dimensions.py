@@ -21,8 +21,12 @@ _PART_FIELDS = {
 _DRAFT_FIELDS = {"Circle": ("Radius",), "Rectangle": ("Length", "Height")}
 
 
+def _driven_properties(obj):
+    return {re.split(r"[.\[]", path, maxsplit=1)[0] for path, _ in obj.ExpressionEngine}
+
+
 def _writable(obj, names, derived=()):
-    driven = {re.split(r"[.\[]", path, maxsplit=1)[0] for path, _ in obj.ExpressionEngine}
+    driven = _driven_properties(obj)
     return (driven.isdisjoint((*names, *derived))
             and all("ReadOnly" not in obj.getEditorMode(name) for name in names))
 
@@ -96,17 +100,36 @@ def _static_fields(shape):
     return {}
 
 
+def _dimension_properties(obj):
+    draft_type = getattr(getattr(obj, "Proxy", None), "Type", None)
+    if obj.TypeId == "Part::Line":
+        return (), ("X2", "Y2", "Z2"), ()
+    if draft_type == "Wire" and not obj.Base and not obj.Tool and not obj.Closed and len(obj.Points) == 2:
+        return (), ("Points",), ("Start", "End", "Length")
+    return _PART_FIELDS.get(_part_type(obj), ()) or _DRAFT_FIELDS.get(draft_type, ()), (), ()
+
+
+def dimension_notice(obj):
+    names, line_properties, derived = _dimension_properties(obj)
+    if not (names or line_properties):
+        return ""
+    driven = _driven_properties(obj)
+    formulas = [key for key in (*names, *line_properties, *derived) if key in driven]
+    locked = [key for key in (*names, *line_properties) if key not in driven and "ReadOnly" in obj.getEditorMode(key)]
+    messages = []
+    if formulas:
+        messages.append(f"Un’espressione controlla {', '.join(formulas)}. Modifica la formula nella scheda Dati "
+                        "oppure rimuovila per inserire la quota direttamente.")
+    if locked:
+        messages.append(f"Proprietà in sola lettura ({', '.join(locked)}). Modifica la funzione che le determina.")
+    return " ".join(messages)
+
+
 def fields_for(obj):
     """Return editable dimensions in mm; an empty dict requests the native editor."""
-    draft_type = getattr(getattr(obj, "Proxy", None), "Type", None)
-    names = _PART_FIELDS.get(_part_type(obj), ()) or _DRAFT_FIELDS.get(draft_type, ())
+    names, line_properties, derived = _dimension_properties(obj)
     if names:
         return {key: getattr(obj, key).Value for key in names if _writable(obj, (key,))}
-    line_properties = derived = ()
-    if obj.TypeId == "Part::Line":
-        line_properties = ("X2", "Y2", "Z2")
-    elif draft_type == "Wire" and not obj.Base and not obj.Tool and not obj.Closed and len(obj.Points) == 2:
-        line_properties, derived = ("Points",), ("Start", "End", "Length")
     if line_properties and _writable(obj, line_properties, derived):
         start, end = _line_endpoints(obj)
         length = (end - start).Length
@@ -148,7 +171,7 @@ def apply_dimensions(obj, changes):
     kind = _part_type(obj)
     for key, value in changes.items():
         if key not in editable:
-            raise ValueError("La quota non è più modificabile. Ripeti EDIT.")
+            raise ValueError(dimension_notice(obj) or "La quota non è più modificabile. Ripeti EDIT.")
         can_be_zero = kind == "Part::Cone" and key in ("Radius1", "Radius2")
         if not math.isfinite(value) or (value < 0 if can_be_zero else value <= TOLERANCE):
             raise ValueError("Inserisci una misura positiva e finita (zero è ammesso per la punta di un cono).")

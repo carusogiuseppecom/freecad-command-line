@@ -3,9 +3,10 @@
 import unittest
 from unittest.mock import Mock
 
+import FreeCAD as App
 from PySide import QtCore, QtWidgets
 
-from cad_command_line.navigation import WorkbenchOrbit, primary_pointer_event
+from cad_command_line.navigation import WorkbenchOrbit, _coin_box, primary_pointer_event
 
 
 T = QtCore.QEvent.Type
@@ -24,6 +25,15 @@ def mouse(kind, button=B.NoButton, buttons=B.NoButton, modifiers=K.NoModifier):
 
 
 class NavigationTest(unittest.TestCase):
+    def test_pivot_ignores_occs_unbounded_datum_axes_and_planes(self):
+        for box in (App.BoundBox(-1e100, 0, 0, 1e100, 0, 0), App.BoundBox(-1e100, -1e100, 0, 1e100, 1e100, 0)):
+            self.assertTrue(box.isValid())
+            self.assertIsNone(_coin_box(box))
+        finite = _coin_box(App.BoundBox(-200, -450, 365, -160, -433, 930))
+        self.assertEqual(finite.getMin().getValue(), (-200, -450, 365))
+        self.assertEqual(finite.getMax().getValue(), (-160, -433, 930))
+        self.assertIsNone(_coin_box(App.BoundBox()))
+
     def setUp(self):
         self.canvas = Mock(spec=QtWidgets.QWidget)
         self.canvas.inherits.return_value = True

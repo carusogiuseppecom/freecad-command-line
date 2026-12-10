@@ -9,6 +9,17 @@ from .regions import shape_of
 VIEWER = "Gui::View3DInventorViewer"
 NAVIGATION_BUTTONS = QtCore.Qt.MouseButton.MiddleButton | QtCore.Qt.MouseButton.RightButton
 DEGREES_PER_PIXEL = 0.35
+# Coin boxes use single precision; an empty box starts with FLT_MAX as its minimum.
+_COIN_FLOAT_MAX = coin.SbBox3f().getMin()[0]
+
+
+def _coin_box(bounds):
+    if not bounds.isValid():
+        return None
+    corners = (bounds.XMin, bounds.YMin, bounds.ZMin, bounds.XMax, bounds.YMax, bounds.ZMax)
+    if not all(abs(value) <= _COIN_FLOAT_MAX for value in corners):
+        return None  # OCC represents unbounded axes and planes with coordinates of ±1e100.
+    return coin.SbBox3f(*corners)
 
 
 def primary_pointer_event(event):
@@ -90,12 +101,15 @@ class WorkbenchOrbit(QtCore.QObject):
             for obj in objects:
                 if not getattr(obj, "Visibility", False) or not hasattr(obj, "Shape"):
                     continue
+                if obj.Parents and not any(all(member.Visibility for member in root.getSubObjectList(path))
+                                           for root, path in obj.Parents):
+                    continue  # Origin's children can report Visibility=True while Origin itself is hidden.
                 try:
                     box = shape_of(obj).BoundBox
                 except ValueError:
                     continue
-                if box.isValid() and (frustum is None or frustum.intersect(coin.SbBox3f(
-                        box.XMin, box.YMin, box.ZMin, box.XMax, box.YMax, box.ZMax))):
+                projected = _coin_box(box)
+                if projected is not None and (frustum is None or frustum.intersect(projected)):
                     bounds.add(box)
             if bounds.isValid():
                 return bounds.Center

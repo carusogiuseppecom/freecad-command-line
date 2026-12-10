@@ -1,12 +1,25 @@
 # Disegno a comandi per FreeCAD
 
-Versione 0.8.23 per FreeCAD 26.3 su Windows a 64 bit.
+Versione 0.8.24 per FreeCAD 26.3 su Windows a 64 bit.
 
-## Avvio
+**[Scarica lo ZIP installabile per Windows a 64 bit](https://raw.githubusercontent.com/carusogiuseppecom/freecad-command-line/refs/heads/main/dist/FreeCADCommandLine-0.8.24-win64.zip)**
 
-Se l'add-on è già installato, apri FreeCAD e seleziona **Disegno a comandi** nel selettore degli ambienti di lavoro. Si aprirà la riga di comando e comparirà la barra **Griglia e snap**. Puoi riportare il cursore alla riga con `Ctrl+Maiusc+Spazio`.
+## Installazione su Windows
 
-Per installarlo a mano, nella console Python di FreeCAD esegui `App.getUserAppDataDir()` e copia la cartella `FreeCADCommandLine` nella sottocartella `Mod` del percorso restituito. Crea `Mod` se manca e riavvia FreeCAD. Per rimuovere l'add-on, chiudi FreeCAD e sposta la cartella `FreeCADCommandLine` fuori da `Mod`.
+1. In FreeCAD 26.3 apri la **Console Python** ed esegui `App.getUserAppDataDir()` per trovare la cartella del tuo profilo. Chiudi FreeCAD.
+2. Estrai lo ZIP. Copia la cartella **FreeCADCommandLine** estratta nella sottocartella **Mod** del profilo. Se `Mod` manca, creala. In un’installazione standard puoi incollare `%APPDATA%\FreeCAD\v26-3\Mod` nella barra di Esplora file.
+3. Controlla che il file di avvio si trovi direttamente in `Mod\FreeCADCommandLine\InitGui.py`. Per aggiornare una versione precedente, sposta la vecchia cartella fuori da `Mod` prima di copiare quella nuova.
+4. Riavvia FreeCAD e scegli **Disegno a comandi** nel selettore degli ambienti di lavoro. Compariranno la riga di comando e la barra **Griglia e snap**.
+
+**Prova rapida.** In un nuovo documento, digita `BOX`, poi `0,0,0`, `10`, `20` e `30`, premendo **Invio** dopo ogni voce. Otterrai un solido di 10 × 20 × 30 mm. Puoi riportare il focus alla riga di comando con `Ctrl+Maiusc+Spazio`.
+
+Lo ZIP include il convertitore DWG di LibreDWG. Alcuni solidi complessi richiedono anche i traduttori di un’installazione locale di AutoCAD per lo scambio DWG/DXF. Per disinstallare l’add-on, chiudi FreeCAD e sposta `FreeCADCommandLine` fuori da `Mod`.
+
+## Lavorare su un assieme
+
+Puoi disegnare, misurare e selezionare facce direttamente sui componenti collegati. Se un giunto impedisce la traslazione o la rotazione richiesta, il comando segnala il blocco e conserva la posa. Per cambiare la posa cinematica usa il giunto nell’ambiente Assembly. Per muovere il componente liberamente puoi disattivare il vincolo che lo controlla. Se una quota è definita da un’espressione, `EDIT` indica la proprietà interessata.
+
+Su un’istanza, una modifica come `PRESSPULL` può creare un solido indipendente nella posa corrente. I giunti dell’assieme continuano a riferirsi al componente originale. Per lavorare su un modello statico puoi modificare una copia dei pezzi nelle loro posizioni globali; per conservare il movimento del meccanismo modifica la definizione del componente e verifica i riferimenti dei giunti.
 
 ## Stili della vista 3D
 

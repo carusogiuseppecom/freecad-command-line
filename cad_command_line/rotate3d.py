@@ -12,11 +12,10 @@ except ImportError:
 
 from .cartesian import AXES, screen_axes, selection_center
 from .drawing import coordinates, number
-from .editing import get_objects, transaction
+from .editing import get_objects, transaction, verify_placement, writable_placement
 from .input_tools import ortho_mode
 from .move_preview import MovePreview, parent_placement
 from .navigation import VIEWER, primary_pointer_event
-from .regions import shape_of
 from .selection_filter import selected_objects
 
 
@@ -42,12 +41,9 @@ def _roots(document, names):
             parent = parent.getParentGeoFeatureGroup()
         if parent is not None:
             continue
-        prop = "LinkPlacement" if obj.isDerivedFrom("App::Link") else "Placement"
-        if (not obj.Visibility or prop not in obj.PropertiesList or "ReadOnly" in obj.getEditorMode(prop)
-                or getattr(obj, "MapMode", "Deactivated") != "Deactivated"
-                or any(path.split(".")[0] in ("Placement", prop) for path, _ in obj.ExpressionEngine)):
-            raise ValueError(f"{obj.Label} è nascosto o ha una posizione vincolata.")
-        roots.append((obj, prop))
+        if not obj.Visibility:
+            raise ValueError(f"{obj.Label} è nascosto.")
+        roots.append((obj, writable_placement(obj)))
     if not roots:
         raise ValueError("Seleziona almeno un oggetto visibile e ruotabile.")
     return roots
@@ -58,21 +54,7 @@ def pivot_transform(center, rotation):
 
 
 def rotation_center(roots):
-    objects = [obj for obj, _ in roots]
-    if all(hasattr(obj, "getGlobalPlacement") for obj in objects):
-        return selection_center(objects)
-    bounds = App.BoundBox()
-    for obj, prop in roots:
-        try:
-            shape = shape_of(obj)
-        except ValueError:
-            bounds.add(parent_placement(obj).multVec(getattr(obj, prop).Base))
-            continue
-        if not hasattr(obj, "getGlobalPlacement"):
-            shape = shape.copy()
-            shape.Placement = parent_placement(obj) * shape.Placement
-        bounds.add(shape.BoundBox)
-    return bounds.Center
+    return selection_center([obj for obj, _ in roots])
 
 
 class RotatePoints:
@@ -172,9 +154,7 @@ class RotatePoints:
                     expected.append((obj, prop, local))
                 self.document.recompute()
                 for obj, prop, local in expected:
-                    actual = getattr(obj, prop)
-                    if (actual.Base - local.Base).Length > 1e-7 or not actual.Rotation.isSame(local.Rotation, 1e-8):
-                        raise ValueError(f"{obj.Label} ha una posizione controllata dal modello; scegli il corpo.")
+                    verify_placement(obj, prop, local)
         self.result = f"3DROTATE · {self.axis_name} · {self.angle:g}°"
         return True
 

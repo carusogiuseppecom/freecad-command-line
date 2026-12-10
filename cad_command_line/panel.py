@@ -14,7 +14,7 @@ from .drawing import ALIASES, TOLERANCE, Drawing
 from .drawing_cursor import DrawingCursor, circle_preselection
 from .dwg import DwgImport
 from .edit_dialog import EditDialog, show_data_properties
-from .edit_dimensions import fields_for
+from .edit_dimensions import dimension_notice, fields_for
 from .explode import explode_objects
 from .extrusion_input import ExtrusionPoints
 from .extrusion_preview import ExtrusionPreview
@@ -1420,12 +1420,16 @@ class CommandPanel(QtWidgets.QDockWidget):
             raise ValueError("EDIT · Seleziona un solo oggetto da modificare.")
         obj = objects[0]
         values = fields_for(obj)
+        notice = dimension_notice(obj)
         self.stop_input()
         if not values:
+            if notice:
+                self.report(f"EDIT · {obj.Label} · {notice}")
             show_data_properties()
-            self.report(f"EDIT · {obj.Label} · Modifica le proprietà disponibili nella scheda Dati.")
+            if not notice:
+                self.report(f"EDIT · {obj.Label} · Modifica le proprietà disponibili nella scheda Dati.")
             return
-        dialog = EditDialog(obj, values)
+        dialog = EditDialog(obj, values, notice)
         self.edit_dialog = dialog
         label = obj.Label
 

@@ -7,7 +7,7 @@ import Draft
 import FreeCAD as App
 import Part
 
-from cad_command_line.edit_dimensions import apply_dimensions, fields_for
+from cad_command_line.edit_dimensions import apply_dimensions, dimension_notice, fields_for
 from cad_command_line.editing import transaction
 
 
@@ -141,7 +141,8 @@ class EditDimensionsTest(unittest.TestCase):
         obj.setExpression("Height", "2 * Radius")
         self.doc.recompute()
         self.assertNotIn("Height", fields_for(obj))
-        with self.assertRaises(ValueError):
+        self.assertIn("Height", dimension_notice(obj))
+        with self.assertRaisesRegex(ValueError, "espressione"):
             self.edit(obj, Radius=8, Height=10)
         with self.assertRaises(ValueError):
             self.edit(obj, Radius=float("nan"))
@@ -151,6 +152,7 @@ class EditDimensionsTest(unittest.TestCase):
         hollow = self.doc.addObject("Part::Feature", "Hollow")
         hollow.Shape = Part.makeCylinder(5, 4).cut(Part.makeCylinder(3, 4))
         self.assertEqual(fields_for(hollow), {})
+        self.assertEqual(dimension_notice(hollow), "")
         sector = self.doc.addObject("Part::Feature", "Sector")
         sector.Shape = Part.makeCylinder(5, 4, V(), V(0, 0, 1), 120)
         self.assertEqual(fields_for(sector), {})

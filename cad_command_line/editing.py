@@ -131,33 +131,107 @@ def get_objects(document, names):
     return objects
 
 
+def _placement_drivers(obj):
+    properties = ("Placement", "LinkPlacement") if obj.isDerivedFrom("App::Link") else ("Placement",)
+    paths = [path.lstrip(".") for path, _ in obj.ExpressionEngine
+             if path.lstrip(".").split(".", 1)[0] in properties]
+    attachment = "MapMode" in obj.PropertiesList and obj.MapMode != "Deactivated"
+    return paths, attachment
+
+
+def _placement_warning(obj, prop, *, read_only=False):
+    # FreeCAD 26.3 stores the moving component at Reference1[0]/Reference2[0].
+    # Match the instance, not its shared source. Use only actual assembly joints.
+    attached = []
+    for joint in obj.InList:
+        if (getattr(joint, "Suppressed", False)
+                or not any(parent.TypeId == "Assembly::JointGroup" for parent in joint.InList)):
+            continue
+        if getattr(joint, "ObjectToGround", None) == obj:
+            return (f"{obj.Label} è fissato da «{joint.Label}». "
+                    "Per muoverlo liberamente, disattiva o rimuovi il fissaggio nell’ambiente Assembly.")
+        if not read_only:
+            references = [getattr(joint, key, None) for key in ("Reference1", "Reference2")]
+            if (any(ref and ref[0] == obj for ref in references)
+                    or obj in getattr(joint, "ObjectsToRigidGroup", ())):
+                attached.append(str(joint.Label))
+    expressions, attachment = _placement_drivers(obj)
+    if expressions:
+        return (f"La posizione di {obj.Label} dipende da un’espressione su {', '.join(expressions)}. "
+                "Per muoverlo liberamente, modifica o rimuovi l’espressione nella scheda Dati.")
+    if attachment:
+        return (f"La posizione di {obj.Label} è controllata dall’aggancio al supporto ({obj.MapMode}). "
+                "Modifica Attachment Offset oppure disattiva Map Mode per muoverlo liberamente.")
+    if read_only:
+        return f"La proprietà {prop} di {obj.Label} è in sola lettura."
+    if attached:
+        names = ", ".join(f"«{name}»" for name in attached)
+        return (f"Movimento annullato per {obj.Label}. Giunti attivi collegati al componente ({names}). "
+                "Per muoverlo liberamente, sospendi o rimuovi i giunti che impediscono il movimento.")
+    return f"Il modello ripristina la posizione di {obj.Label}. Controlla la proprietà {prop} nella scheda Dati."
+
+
+def writable_placement(obj):
+    prop = "LinkPlacement" if obj.isDerivedFrom("App::Link") else "Placement"
+    if prop not in obj.PropertiesList:
+        raise ValueError(f"{obj.Label} non espone una posizione modificabile.")
+    for name in dict.fromkeys((prop, "Placement")):
+        if name in obj.PropertiesList and "ReadOnly" in obj.getEditorMode(name):
+            raise ValueError(_placement_warning(obj, name, read_only=True))
+    return prop
+
+
+def verify_placement(obj, prop, expected):
+    actual = getattr(obj, prop)
+    if ((actual.Base - expected.Base).Length > TOLERANCE
+            or not actual.Rotation.isSame(expected.Rotation, 1e-8)):
+        raise ValueError(_placement_warning(obj, prop))
+
+
 def move(document, sources, delta):
     from .move_preview import parent_placement
 
     if delta.Length < TOLERANCE:
         raise ValueError("Scegli una destinazione diversa dal punto base.")
-    translations = []
+    independent = []
+    controlled = []
     for obj in sources:
         parent = obj.getParentGeoFeatureGroup()
+        in_assembly = False
         while parent is not None and parent not in sources:
+            if parent.isDerivedFrom("Assembly::AssemblyObject"):
+                in_assembly = True
             parent = parent.getParentGeoFeatureGroup()
         if parent is not None:
             continue
-        if not hasattr(obj, "Placement") or "ReadOnly" in obj.getEditorMode("Placement"):
-            raise ValueError(f"La posizione di {obj.Label} è vincolata.")
+        prop = writable_placement(obj)
         previous = App.Placement(obj.Placement)
         local_delta = parent_placement(obj).Rotation.inverted().multVec(delta)
         updated = App.Placement(previous)
         updated.Base = previous.Base + local_delta
-        translations.append((obj, previous, updated))
+        expressions, attachment = _placement_drivers(obj)
+        guarded = (in_assembly and prop == "LinkPlacement") or expressions or attachment
+        target = controlled if guarded else independent
+        target.append((obj, previous, updated))
+    translations = controlled + independent
     if not translations:
         raise ValueError("Seleziona almeno un oggetto da spostare.")
 
     # Draft recomputes Start/End from Placement. Recording those derived
     # writes in the same undo step can restore one endpoint in the wrong frame.
     with transaction(document, "MOVE", recompute=False):
-        for obj, _, updated in translations:
+        # Solve while the transaction is open: constraints may also move
+        # unselected links. Aborting must restore the whole mechanism.
+        for obj, _, updated in controlled:
             obj.Placement = updated
+        if controlled:
+            document.recompute()
+            for obj, _, updated in controlled:
+                verify_placement(obj, "Placement", updated)
+        for obj, _, updated in independent:
+            obj.Placement = updated
+    if not independent:
+        return
     try:
         document.recompute()
     except Exception:
@@ -305,7 +379,13 @@ def trim(document, cutter_names, target_ref, pick):
     inside = [p for p in params if first + 1e-10 < p < last - 1e-10]
     if not inside:
         raise ValueError("Il bordo non interseca i contorni di taglio nel suo interno.")
-    pieces = edge.split(inside).Edges
+    # Split in the edge's own coordinates. FreeCAD returns the split wire
+    # there, while the cursor and cutter intersections are in world space.
+    local_edge = edge.copy(False)
+    local_edge.Placement = App.Placement()
+    split_wire = local_edge.split(inside)
+    split_wire.Placement = edge.Placement * split_wire.Placement
+    pieces = split_wire.Edges
     hit = Part.Vertex(pick)
     remove = {min(range(len(pieces)), key=lambda i: hit.distToShape(pieces[i])[0])}
     seam_cut = any(abs(p - first) <= 1e-10 or abs(p - last) <= 1e-10 for p in params)

@@ -41,6 +41,19 @@ def _sense(shape):
     return shape.Orientation.lower()
 
 
+def _face_sense(face):
+    sense = _sense(face)
+    surface = face.Surface
+    if surface.TypeId == "Part::GeomToroid":
+        # SAT's forward_v torus uses a right-handed frame. OCC can retain an
+        # indirect frame after mirroring. At (0, 0) the SAT normal points
+        # radially outwards. Reverse the face if the OCC normal points inwards.
+        radial = surface.value(0, 0) - surface.Center
+        if surface.normal(0, 0).dot(radial) < 0:
+            return "forward" if sense == "reversed" else "reversed"
+    return sense
+
+
 class _Body:
     def __init__(self, shape, region):
         self.shape = shape
@@ -189,7 +202,7 @@ class _Body:
                     use.fields[:2] = [uses[(i + 1) % len(uses)], uses[i - 1]]
                 loop.fields = [first_loop, uses[0], record]
                 first_loop = loop
-            record.fields = [following, first_loop, shell, _NULL, surface, _sense(face),
+            record.fields = [following, first_loop, shell, _NULL, surface, _face_sense(face),
                              "double out" if self.region else "single"]
             following = record
         return following

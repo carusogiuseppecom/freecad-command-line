@@ -1,0 +1,343 @@
+"""Viewport checks on the bundled AssemblyExample, in a dedicated FreeCAD instance.
+
+Set FREECAD_USER_HOME to an isolated profile before starting FreeCAD with this
+macro. Results are written to navigation-results.json inside that profile.
+"""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import sys
+import tempfile
+import traceback
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+
+
+def check_viewport(document, record):
+    from cad_command_line import grid, selection_cycling, view_styles
+    from cad_command_line.input_tools import ortho_mode
+    from cad_command_line.move_snaps import MoveSnaps
+    from cad_command_line.navigation import WorkbenchOrbit
+    from cad_command_line.panel import SNAP_COMMANDS, show_panel
+    from cad_command_line.regions import shape_of
+
+    win = Gui.getMainWindow()
+    view = Gui.activeDocument().activeView()
+    win.showNormal()
+    win.resize(1320, 940)
+    win.activateWindow()
+    QtWidgets.QApplication.setActiveWindow(win)
+    wait = QtTest.QTest.qWait
+    qt = QtCore.Qt
+    panel = show_panel()
+
+    def frame(orient):
+        # A standard-view animation can still reposition the camera after an
+        # immediate fitAll(). Fit only once the final camera pose is stable.
+        orient()
+        previous = view.getCamera()
+        steady = 0
+        for _ in range(100):
+            wait(30)
+            pose = view.getCamera()
+            steady = steady + 1 if pose == previous else 0
+            if steady >= 4:
+                break
+            previous = pose
+        else:
+            raise AssertionError("The camera did not settle after changing the view.")
+        view.fitAll()
+        wait(150)
+
+    frame(view.viewAxonometric)
+    canvas = next(w for w in view.graphicsView().findChildren(QtWidgets.QWidget)
+                  if w.inherits("QOpenGLWidget"))
+    canvas.setFocus()
+
+    def scene_pixel(point):
+        x, y = point
+        ratio = canvas.devicePixelRatioF()
+        return QtCore.QPoint(round(x / ratio), round((view.getSize()[1] - y - 1) / ratio))
+
+    def drag(modifiers, offset):
+        start = canvas.rect().center()
+        middle = qt.MouseButton.MiddleButton
+        QtTest.QTest.mousePress(canvas, middle, modifiers, start)
+        for i in range(1, 5):
+            point = start + i * offset
+            event = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                                      QtCore.QPointF(canvas.mapToGlobal(point)), qt.MouseButton.NoButton,
+                                      middle, modifiers)
+            QtWidgets.QApplication.sendEvent(canvas, event)
+            wait(25)
+        QtTest.QTest.mouseRelease(canvas, middle, modifiers, point)
+        wait(100)
+
+    def orbit():
+        Gui.Selection.clearSelection()
+        center = shape_of(document.Assembly).BoundBox.Center
+        pivot = WorkbenchOrbit.pivot(view)
+        assert (pivot - center).Length < 1e-5, (pivot, center)
+        orientation = view.getCameraOrientation()
+        drag(qt.KeyboardModifier.ShiftModifier, QtCore.QPoint(11, 0))
+        after = view.getCameraOrientation()
+        assert not after.isSame(orientation, 1e-4)
+        drag(qt.KeyboardModifier.ShiftModifier, QtCore.QPoint(0, 8))
+        assert not view.getCameraOrientation().isSame(after, 1e-4)
+        Gui.Selection.addSelection(document.Assembly, "Bucket.Face1")
+        selected = WorkbenchOrbit.pivot(view)
+        assert (selected - shape_of(document.Bucket).BoundBox.Center).Length < 1e-5
+        Gui.Selection.clearSelection()
+        document.Origin.Visibility = True
+        try:
+            displayed = shape_of(document.Assembly).BoundBox
+            displayed.add(shape_of(document.Origin001).BoundBox)
+            assert displayed.isInside(WorkbenchOrbit.pivot(view))
+        finally:
+            document.Origin.Visibility = False
+        return f"assembly {pivot}; Bucket {selected}"
+
+    def pan_zoom():
+        center = shape_of(document.Assembly).BoundBox.Center
+        before = tuple(view.getPointOnScreen(center))
+        drag(qt.KeyboardModifier.NoModifier, QtCore.QPoint(7, 5))
+        after = tuple(view.getPointOnScreen(center))
+        assert after != before, (before, after)
+        camera = view.getCameraNode()
+        height = camera.height.getValue()
+        pos = win.mapFromGlobal(canvas.mapToGlobal(canvas.rect().center()))
+        QtTest.QTest.wheelEvent(win.windowHandle(), pos, QtCore.QPoint(0, 120))
+        wait(180)
+        zoomed = camera.height.getValue()
+        assert zoomed < height, (height, zoomed)
+        return f"pixel {before} -> {after}; zoom {height / zoomed:.3f}x"
+
+    def styles():
+        button = win.findChild(QtWidgets.QToolButton, "CadLineViewStyle")
+        assert button and button.isVisible()
+        for key, _ in view_styles.STYLES:
+            action = next(a for a in button.menu().actions() if a.data() == key)
+            action.trigger()
+            wait(30)
+            assert view_styles.current_style(view) == key, key
+        view_styles.set_style(view, "standard")
+        return ", ".join(key for key, _ in view_styles.STYLES)
+
+    def grid_ortho():
+        frame(view.viewAxonometric)
+        control = grid.grid_control
+        control.Activated(1)
+        wait(160)
+        assert control.overlay and control.overlay.grid.Visible
+        iso = sum(coords.point.getNum() for coords, _ in control.overlay.lines)
+        frame(view.viewTop)
+        top = sum(coords.point.getNum() for coords, _ in control.overlay.lines)
+        # A world-XY grid is outside the viewport when the clipping planes do
+        # not intersect z=0. Assert rendered geometry exactly when they do.
+        xy = grid.viewport_bounds(view, view.getCameraNode(), view.getSize())
+        assert bool(xy) == bool(top), (xy, top)
+        Gui.Snapper.active_snaps = ["Lock", "Grid"]
+        pick = App.Vector(2.05 * control.overlay.grid.space, 3.03 * control.overlay.grid.space, 0)
+        expected = control.overlay.grid.getClosestNode(pick)
+        Gui.Snapper.radius = control.overlay.grid.space
+        assert (Gui.Snapper.snapToGrid(pick) - expected).Length < 1e-6 and (pick - expected).Length > 1e-6
+        control.Activated(0)
+        assert control.overlay is None
+        for _ in range(2):
+            old = ortho_mode.enabled
+            QtTest.QTest.keyClick(canvas, qt.Key.Key_F8)
+            assert ortho_mode.enabled != old
+        return f"XY grid vertices in fit view: isometric {iso}, top {top}; toggle off; F8 on/off"
+
+    def selection():
+        frame(view.viewAxonometric)
+        assembly = document.Assembly
+        for mode, element in (("", ""), ("Vertex", "Vertex1"), ("Edge", "Edge1"), ("Face", "Face1")):
+            panel.selection_filter.choose(mode)
+            Gui.Selection.clearSelection()
+            path = "Bucket." + element
+            Gui.Selection.addSelection(assembly, path)
+            entries = Gui.Selection.getSelectionEx(document.Name, 0)
+            assert entries and entries[0].Object == assembly and path in entries[0].SubElementNames, (mode, entries)
+        panel.selection_filter.choose("")
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(document.Bucket)
+        wait(130)
+        cartesian = Gui.activeWorkbench().cartesian
+        cartesian.refresh()
+        assert cartesian.gizmo.isVisible() and len(list(cartesian.gizmo.segments())) == 3
+        Gui.Selection.clearSelection()
+        return "displayed instance Bucket; XYZ gizmo"
+
+    def cycling():
+        panel.selection_filter.choose("Face")
+        selection_cycling.set_mode(2)
+        for face in shape_of(document.Bucket).Faces:
+            screen = tuple(view.getPointOnScreen(face.CenterOfMass))
+            entries = selection_cycling.candidates(view, document, screen, "Face")
+            if len(entries) < 2:
+                continue
+            point = scene_pixel(screen)
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, point)
+            wait(150)
+            menu = QtWidgets.QApplication.activePopupWidget()
+            if menu is None:
+                continue
+            assert menu.objectName() == "CadLineSelectionCycling"
+            choices = [a for a in menu.actions() if "Faccia" in a.text()]
+            assert len(choices) >= 2
+            label = choices[-1].text()
+            QtTest.QTest.mouseClick(menu, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier,
+                                    menu.actionGeometry(choices[-1]).center())
+            wait(100)
+            row, = Gui.Selection.getSelectionEx(document.Name, 0)
+            assert row.SubElementNames and "Face" in row.SubElementNames[0]
+            return f"{len(choices)} candidates; {label} -> {row.Object.Name}.{row.SubElementNames[0]}"
+        raise AssertionError("no overlapping selectable faces")
+
+    def snaps():
+        panel.selection_filter.choose("")
+        Gui.Selection.clearSelection()
+        for name in SNAP_COMMANDS:
+            action, = Gui.Command.get(name).getAction()
+            assert action.isEnabled(), name
+        hits = []
+        targets = MoveSnaps(view, document, [])
+        try:
+            shape = shape_of(document.Bucket)
+            for style in ("shaded", "xray"):
+                view_styles.set_style(view, style)
+                wait(60)
+                for kind, points in (
+                    ("Endpoint", [v.Point for v in shape.Vertexes]),
+                    ("Midpoint", [e.valueAt(e.getParameterByLength(e.Length / 2)) for e in shape.Edges if e.Length > 0]),
+                    ("Center", [f.CenterOfMass for f in shape.Faces]),
+                ):
+                    Gui.Snapper.active_snaps = ["Lock", kind]
+                    for point in points:
+                        target = targets.resolve_target(view.getPointOnScreen(point))
+                        if target is not None and (target - point).Length < 1e-5:
+                            assert targets.winner_kind == kind
+                            hits.append(f"{style}/{kind}")
+                            break
+                    else:
+                        raise AssertionError(f"no exact {style}/{kind} snap on Bucket")
+        finally:
+            targets.close()
+            view_styles.set_style(view, "standard")
+        return ", ".join(hits)
+
+    def native_references():
+        from cad_command_line.perpendicular import Reference
+        from cad_command_line.reference_edge import edge_at_screen
+
+        shape = shape_of(document.Bucket)
+        targets = MoveSnaps(view, document, [])
+        view_styles.set_style(view, "xray")
+        try:
+            Gui.Snapper.active_snaps = ["Lock", "Midpoint"]
+            acquired = set()
+            for edge in shape.Edges:
+                if edge.Length < 1 or not isinstance(edge.Curve, Part.Line):
+                    continue
+                middle = edge.valueAt(edge.getParameterByLength(edge.Length / 2))
+                screen = view.getPointOnScreen(middle)
+                for name, hit in (("Midpoint", targets.midpoint_reference(screen)),
+                                  ("P", edge_at_screen(view, document, screen))):
+                    if hit is None or (hit.point - middle).Length > 3:
+                        continue
+                    reference = Reference(hit, hit.point, view)
+                    assert abs(reference.direction.dot(reference.tangent)) < 1e-7
+                    acquired.add(name)
+                if len(acquired) == 2:
+                    break
+            assert acquired == {"P", "Midpoint"}, acquired
+        finally:
+            targets.close()
+            view_styles.set_style(view, "standard")
+        return "perpendicular tracking with a midpoint and with an explicit edge pick"
+
+    def intersection():
+        # Exercise Draft's intersection history using an actual instance edge
+        # and a crossing line; compare with the same edge as a plain feature.
+        shape = shape_of(document.Bucket)
+        idx, edge = next((i, e) for i, e in enumerate(shape.Edges, 1)
+                         if isinstance(e.Curve, Part.Line) and e.Length > 10)
+        mid = edge.valueAt(edge.getParameterByLength(edge.Length / 2))
+        normal = edge.tangentAt(edge.FirstParameter).cross(App.Vector(0, 0, 1))
+        if normal.Length < 0.1:
+            normal = edge.tangentAt(edge.FirstParameter).cross(App.Vector(0, 1, 0))
+        cross = Part.makeLine(mid-normal*2, mid+normal*2)
+        feature = document.addObject("Part::Feature", "IntersectionControl")
+        feature.Shape = edge.copy()
+        document.recompute()
+        snapper = Gui.Snapper
+        snapper.active_snaps = ["Lock", "Intersection", "Perpendicular"]
+        try:
+            perpendicular = snapper.snapToPerpendicular(edge, mid + normal)
+            assert any((p - mid).Length < 1e-6 for p, _, _ in perpendicular)
+            snapper.lastObj, snapper.lastObjSubelements = [feature.Name], ["Edge1"]
+            assert any((p - mid).Length < 1e-6 for p, _, _ in snapper.snapToIntersection(cross))
+            snapper.lastObj, snapper.lastObjSubelements = [document.Bucket.Name], [f"Edge{idx}"]
+            if not any((p - mid).Length < 1e-6 for p, _, _ in snapper.snapToIntersection(cross)):
+                return ("LIMIT", f"Draft Intersection skips {document.Bucket.TypeId}.Edge{idx}; the same "
+                        "world edge in a Part::Feature returns the exact intersection")
+        finally:
+            document.removeObject(feature.Name)
+            snapper.lastObj, snapper.lastObjSubelements = [], []
+        return "native intersection and perpendicular on a placed Bucket edge"
+
+    for label, func in (("orbit", orbit), ("pan_zoom", pan_zoom), ("view_styles", styles),
+                        ("grid_ortho", grid_ortho), ("selection_axes", selection),
+                        ("selection_cycling", cycling), ("object_snaps", snaps),
+                        ("perpendicular_tracking", native_references), ("draft_intersection", intersection)):
+        try:
+            result = func()
+            status, detail = result if isinstance(result, tuple) else ("PASS", result)
+            record(label, status, detail)
+        except Exception:
+            record(label, "FAIL", traceback.format_exc())
+
+
+def run():
+    home = Path(os.environ["FREECAD_USER_HOME"])
+    report = home / "navigation-results.json"
+    results = {}
+
+    def record(name, state, detail):
+        results[name] = {"status": state, "detail": detail}
+        report.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if App.listDocuments():
+        raise RuntimeError("Run in a dedicated FreeCAD session with no open documents.")
+    document = None
+    try:
+        source = Path(os.environ.get("FCL_ASSEMBLY_MODULE", Path(__file__).resolve().parents[2]))
+        Gui.activateWorkbench("AssemblyWorkbench")
+        if "CommandLineWorkbench" in Gui.listWorkbenches():
+            Gui.removeWorkbench("CommandLineWorkbench")
+        sys.path.insert(0, str(source))
+        runpy.run_path(str(source / "InitGui.py"))
+        with tempfile.TemporaryDirectory(dir=home) as work:
+            path = Path(work) / "AssemblyExample.FCStd"
+            shutil.copyfile(Path(App.getResourceDir()) / "examples" / path.name, path)
+            document = App.openDocument(str(path))
+            Gui.activateWorkbench("CommandLineWorkbench")
+            try:
+                check_viewport(document, record)
+                (home / "completed").touch()
+            finally:
+                if QtWidgets.QApplication.activePopupWidget():
+                    QtWidgets.QApplication.activePopupWidget().hide()
+                App.closeDocument(document.Name)
+    except Exception:
+        record("setup", "FAIL", traceback.format_exc())
+    QtCore.QTimer.singleShot(100, Gui.getMainWindow().close)
+
+
+QtCore.QTimer.singleShot(300, run)

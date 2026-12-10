@@ -39,7 +39,7 @@ def millimetres(text):
 
 
 class EditDialog(QtWidgets.QDialog):
-    def __init__(self, obj, values):
+    def __init__(self, obj, values, notice=""):
         super().__init__(Gui.getMainWindow())
         self.setObjectName("CadLineEditDialog")
         self.setWindowTitle(f"EDIT · {obj.Label}")
@@ -53,6 +53,10 @@ class EditDialog(QtWidgets.QDialog):
         self.applied = False
 
         layout = QtWidgets.QVBoxLayout(self)
+        if notice:
+            explanation = QtWidgets.QLabel(notice)
+            explanation.setWordWrap(True)
+            layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
         labels = {"Length": "Lunghezza", "Width": "Larghezza", "Height": "Altezza",
