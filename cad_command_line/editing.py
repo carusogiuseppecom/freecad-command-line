@@ -323,9 +323,10 @@ class MovePoints:
     command = "MOVE"
     project_to_xy = False
 
-    def __init__(self, document, names, base=None, axis=None):
+    def __init__(self, document, names=(), base=None, axis=None, *, target=None):
         self.document = document
-        self.names = names
+        self.target = target
+        self.names = [target.source.Name] if target is not None else names
         self.last_point = base
         self.axis = axis
         self.direction = axis
@@ -333,9 +334,14 @@ class MovePoints:
 
     @property
     def prompt(self):
+        label = "MOVE facce" if self.target is not None else "MOVE"
         if self.axis is not None:
-            label = ("X", "Y", "Z")[max(range(3), key=lambda i: abs(self.axis[i]))]
-            return f"MOVE · Asse {label} · Indica il verso, digita la distanza in mm e premi Invio, oppure clicca"
+            axis = ("X", "Y", "Z")[max(range(3), key=lambda i: abs(self.axis[i]))]
+            return f"{label} · Asse {axis} · Indica il verso, digita la distanza in mm e premi Invio, oppure clicca"
+        if self.target is not None:
+            if self.last_point is None:
+                return "MOVE facce · Scegli una freccia X/Y/Z oppure un punto base"
+            return "MOVE facce · Scegli una freccia X/Y/Z o indica la destinazione"
         if self.last_point is None:
             return "MOVE · Scegli il punto base sull’oggetto"
         return "MOVE · Clicca la destinazione o indica il verso e digita i mm · P perpendicolare, F8 Orto"
@@ -365,10 +371,16 @@ class MovePoints:
         delta = point - self.last_point
         if self.axis is not None:
             delta = self.axis * delta.dot(self.axis)
-        move(self.document, get_objects(self.document, self.names), delta)
+        if self.target is None:
+            move(self.document, get_objects(self.document, self.names), delta)
+            self.result = f"MOVE · Spostamento di {delta.Length:g} mm"
+        else:
+            from .face_move import apply_face_move
+
+            apply_face_move(self.document, self.target, delta)
+            self.result = "MOVE · Modifica delle facce completata"
         import FreeCADGui as Gui
         Gui.Selection.clearSelection()
-        self.result = f"MOVE · Spostamento di {delta.Length:g} mm"
         return True
 
     def preview(self, point):
@@ -518,10 +530,15 @@ def confirm(panel, stage, selection):
             panel.entry.setFocus()
             return
     elif mode == "MOVE":
-        from .selection_filter import selected_objects
+        if panel.selection_filter.currentData() == "Face":
+            from .face_move import face_targets
 
-        moving = selected_objects(document, whole_bodies=True)
-        command = MovePoints(document, [obj.Name for obj in moving])
+            command = MovePoints(document, target=face_targets(document))
+        else:
+            from .selection_filter import selected_objects
+
+            moving = selected_objects(document, whole_bodies=True)
+            command = MovePoints(document, [obj.Name for obj in moving])
     elif mode.startswith("FILLET"):
         if mode == "FILLETEDGE" or (mode == "FILLET" and shape_of(objects[0]).Solids):
             panel.ask_fillet_radius(document, selection)

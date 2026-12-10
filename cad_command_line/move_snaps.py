@@ -133,10 +133,13 @@ class _Markers:
 
 
 class MoveSnaps:
-    def __init__(self, view, document, names):
+    def __init__(self, view, document, names, *, face_target=None):
         self.view = view
         self.document = document
         self.names = frozenset(names)
+        self.face_target = face_target
+        self.face_grips = None
+        self.on_clear = None
         self.markers = _Markers(view)
         self.cache = OrderedDict()
         self.recent_target = []
@@ -148,11 +151,15 @@ class MoveSnaps:
         self.midpoint_key = None
         self.midpoint_edge = None
         self.winner_hit = None
+        self.winner_kind = None
         App.addDocumentObserver(self)
         Gui.addDocumentObserver(self)
         self.display_actions = []
         commands = Gui.listCommands()
-        for name in ("Std_DrawStyle", "Draft_Snap_Lock"):
+        observed = ["Std_DrawStyle", "Draft_Snap_Lock"]
+        if face_target is not None:
+            observed.extend(name for name in commands if name.startswith("Draft_Snap_") and name not in observed)
+        for name in observed:
             if name in commands:
                 self.display_actions.extend(Gui.Command.get(name).getAction())
         for action in self.display_actions:
@@ -160,7 +167,10 @@ class MoveSnaps:
 
     def clear_markers(self, *_):
         self.winner_hit = None
+        self.winner_kind = None
         self.markers.show([])
+        if self.on_clear is not None:
+            self.on_clear()
 
     def invalidate_bounds(self):
         self.world_bounds = None
@@ -190,6 +200,7 @@ class MoveSnaps:
             self.invalidate_bounds()
 
     def show_native(self, point, mode):
+        self.winner_kind = mode
         if is_xray(self.view) and Gui.Snapper.isEnabled("Lock"):
             self.markers.show_native(point, mode)
 
@@ -200,6 +211,20 @@ class MoveSnaps:
                 or any(name in self.names for name in hit.get("SubName", "").split(".")[:-1]))
 
     def accepts_hit(self, hit, base):
+        if self.face_target is not None:
+            owner = self._face_hit_owner(hit)
+            if owner is None:
+                return False
+            if not base:
+                return True
+            if owner != self.face_target.source:
+                return False
+            if not all(key in hit for key in ("x", "y", "z")):
+                # Draft's tracked-edge history supplies only Object/Component.
+                sub = (hit.get("SubName") or hit.get("Component", "")).rsplit(".", 1)[-1]
+                return any(grip.component == sub for grip in self._face_source_grips())
+            vertex = Part.Vertex(App.Vector(hit["x"], hit["y"], hit["z"]))
+            return any(f.distToShape(vertex)[0] < 1e-6 for f in self.face_target.world_faces)
         if self._source_hit(hit) != base or not hit.get("Object"):
             return False
         obj = self.document.getObject(hit["Object"])
@@ -211,7 +236,12 @@ class MoveSnaps:
 
     def source_point(self, position):
         hits = self.view.getObjectsInfo(tuple(position)) or ()
-        hit = next((h for h in hits if self._source_hit(h)), None)
+        if self.face_target is not None:
+            if not is_xray(self.view):
+                hits = hits[:1]
+            hit = next((h for h in hits if self.accepts_hit(h, True)), None)
+        else:
+            hit = next((h for h in hits if self._source_hit(h)), None)
         return App.Vector(hit["x"], hit["y"], hit["z"]) if hit is not None else None
 
     def allows_native(self, position, last_point):
@@ -324,8 +354,11 @@ class MoveSnaps:
         objects = self.document.Objects
         if not through and len(objects) > 96:
             return bounds
-        excluded = set(self.names)
-        for name in self.names:
+        # MOVE of complete objects excludes its sources at the destination.
+        # A face edit still has stationary reference edges on its own solid.
+        moving = self.names if self.face_target is None else ()
+        excluded = set(moving)
+        for name in moving:
             obj = self.document.getObject(name)
             parent = obj.getParentGeoFeatureGroup() if obj is not None else None
             while parent is not None:
@@ -341,8 +374,13 @@ class MoveSnaps:
                 continue
             if through and obj.TypeId == "App::Part":
                 continue  # Its visible children have their own grips and owners.
+            if (self.face_target is not None and obj.TypeId == "PartDesign::Body"
+                    and obj.Tip is not None and obj.Tip.Visibility):
+                continue  # Snap to the visible Tip in its own coordinate system.
             parent = obj.getParentGeoFeatureGroup()
-            while parent is not None and parent.Name not in self.names and parent.Visibility:
+            while parent is not None and parent.Name not in moving and parent.Visibility:
+                if self.face_target is not None and not getattr(parent.ViewObject, "Selectable", True):
+                    break
                 parent = parent.getParentGeoFeatureGroup()
             if parent is not None:
                 continue
@@ -462,11 +500,14 @@ class MoveSnaps:
 
     def _resolve(self, position, base, component_filter=""):
         self.winner_hit = None
+        self.winner_kind = None
         modes = _enabled_modes()
         if not modes:
             self.markers.show([])
             return None
         radius = max(2, params.get_param("snapRange"))
+        if self.face_target is not None:
+            return self._resolve_face(position, base, modes, radius)
         if is_xray(self.view):
             return self._resolve_xray(position, base, modes, radius, component_filter)
         obj, points = self._hit_points(position, base, radius, modes, component_filter)
@@ -498,6 +539,7 @@ class MoveSnaps:
 
     def finish(self, candidates, winner):
         self.markers.show(candidates, winner)
+        self.winner_kind = winner.kind if winner is not None else None
         if winner is None:
             return None
         self.winner_hit = dict(Object=winner.name, Component=winner.component,
@@ -506,6 +548,80 @@ class MoveSnaps:
             self.winner_hit.update(ParentObject=self.document.getObject(winner.parent),
                                    SubName=winner.prefix + winner.component)
         return winner.point
+
+    def _face_hit_owner(self, hit):
+        # Coin can report the definition as Object and the displayed instance
+        # as ParentObject/SubName. Keep the instance's scale and placement.
+        root = hit.get("ParentObject") or self.document.getObject(hit.get("Object", ""))
+        if root is None:
+            return None
+        path = hit.get("SubName") or hit.get("Component", "")
+        chain = root.getSubObjectList(path) if path else [root]
+        if not chain:
+            return None
+        owner = next((obj for obj in chain if obj.isDerivedFrom("App::Link")), chain[-1])
+        if owner.isDerivedFrom("PartDesign::Body") and owner.Tip is not None and owner.Tip.Visibility:
+            owner = owner.Tip
+        obj = owner
+        while obj is not None:
+            if not obj.Visibility or not getattr(obj.ViewObject, "Selectable", True):
+                return None
+            obj = obj.getParentGeoFeatureGroup()
+        return owner
+
+    def _face_source_grips(self):
+        if self.face_grips is None:
+            target = self.face_target
+            owner = self._owner(target.source)
+            parent = parent_placement(target.source)
+            unique = {}
+            for name in target.names:
+                # Map local subshapes to their actual indices before applying
+                # the parent transform; copied world faces have new identities.
+                face = target.original.getElement(name)
+                for grip in _candidates(face, owner, target.original):
+                    point = grip.point
+                    if grip.component == name and isinstance(face.Surface, Part.Cylinder):
+                        # Imported barrels may be split into half faces; their
+                        # area centroids do not lie on the centreline.
+                        u0, u1, v0, v1 = face.ParameterRange
+                        mid = face.valueAt((u0 + u1) / 2, (v0 + v1) / 2)
+                        axis, centre = face.Surface.Axis, face.Surface.Center
+                        point = centre + axis * axis.dot(mid - centre)
+                    unique[grip.component, grip.kind] = grip._replace(point=parent.multVec(point))
+            self.face_grips = list(unique.values())
+        return self.face_grips
+
+    def _resolve_face(self, position, base, modes, radius):
+        through = is_xray(self.view)
+        if base:
+            projected = self._project(self._face_source_grips(), modes)
+        else:
+            # Use camera-space bounds even when the ray misses (e.g. at the
+            # centre of a circular rim). Large solids use the per-view buckets.
+            objects = {o.Name: o for o in self._near_objects(position, radius, through=True)}
+            for hit in self.view.getObjectsInfo(tuple(position), radius) or ():
+                obj = self._face_hit_owner(hit)
+                if obj is not None and hasattr(obj, "Shape"):
+                    objects[obj.Name] = obj
+            camera = self.camera_key
+            candidates = (grip for obj in objects.values()
+                          for grip in self._near_grips((*self._owner(obj), camera), obj, None, position, radius))
+            projected = self._project(candidates, modes)
+        visible = {}
+        for xy, (depth, grip) in projected.items():
+            distance = (xy[0] - position[0]) ** 2 + (xy[1] - position[1]) ** 2
+            if (not base or len(projected) > _WHOLE_SHAPE_LIMIT) and distance > (2 * radius) ** 2:
+                continue
+            if not visible_at(self.view, grip.point, through):
+                # The virtual centre of a selected cylinder can be obscured
+                # by its own wall. Another solid still occludes it in shaded mode.
+                if not (base and grip.kind == "Center"
+                        and self._face_hit_owner(self.view.getObjectInfo(xy) or {}) == self.face_target.source):
+                    continue
+            visible[xy] = depth, grip
+        winner = self._closest(position, visible, radius)
+        return self.finish([grip for _, grip in visible.values()], winner)
 
     def _resolve_xray(self, position, base, modes, radius, component_filter):
         hits = self.view.getObjectsInfo(tuple(position), radius) or ()

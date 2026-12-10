@@ -7,6 +7,7 @@ import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
 from .move_preview import parent_placement
+from .face_move import face_targets
 from .navigation import NAVIGATION_BUTTONS, VIEWER, primary_pointer_event
 from .reference_edge import world_shape
 from .selection_filter import selected_objects
@@ -57,6 +58,35 @@ def stroke(painter, start, end, color, width):
         painter.drawLine(start, end)
 
 
+def _arrowhead(center, unit, reach):
+    tip = center + unit * reach
+    base = tip - unit * 13
+    wing = QtCore.QPointF(-unit.y(), unit.x()) * 5.3
+    return QtGui.QPolygonF([tip, base + wing, base - wing])
+
+
+def _handle_ink(center, unit, reach, label_bounds):
+    """Filled contour of the on-screen handle in Qt logical pixels."""
+    path = QtGui.QPainterPath()
+    path.setFillRule(QtCore.Qt.FillRule.WindingFill)
+    if unit is None:
+        path.addEllipse(center, 6.75, 6.75)
+    else:
+        spine = QtGui.QPainterPath(center + unit * 7)
+        spine.lineTo(center + unit * (reach - 13))
+        stroke = QtGui.QPainterPathStroker()
+        stroke.setWidth(5)
+        stroke.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+        path.addPath(stroke.createStroke(spine))
+        head = QtGui.QPainterPath()
+        head.addPolygon(_arrowhead(center, unit, reach))
+        head.closeSubpath()
+        path = path.united(head)
+    # Include the space between the strokes of X, Y and Z.
+    path.addRect(label_bounds.adjusted(-1, -1, 1, 1))
+    return path
+
+
 def crosshair(directions, ratio, snap_icon):
     size = 51
     pixmap = QtGui.QPixmap(round(size * ratio), round(size * ratio))
@@ -92,12 +122,16 @@ class AxisGizmo(QtWidgets.QWidget):
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.center = QtCore.QPointF()
         self.directions = ()
+        self.hit_regions = []
+        self.letter_paths = {}
         self.active_axis = self.hover_axis = None
         self.hide()
 
     def place(self, center, directions, active_axis):
         changed = (self.center, self.directions, self.active_axis) != (center, directions, active_axis)
         self.center, self.directions, self.active_axis = center, directions, active_axis
+        if changed:
+            self.build_handles()
         cursor = self.mapFromGlobal(QtGui.QCursor.pos())
         hover = self.pick(cursor) if active_axis is None and self.rect().contains(cursor) else None
         if changed or self.hover_axis != hover:
@@ -117,21 +151,40 @@ class AxisGizmo(QtWidgets.QWidget):
             reach = 35 + 22 * min(1, length)
             yield axis, self.center, unit, reach, forward
 
-    def pick(self, point):
-        nearest = None
-        best = float("inf")
-        for (_, axis, _), center, unit, reach, _ in self.segments():
-            delta = QtCore.QPointF(point) - center
-            if unit is None:
-                distance = math.hypot(delta.x(), delta.y())
-            else:
-                along = QtCore.QPointF.dotProduct(delta, unit)
-                if not 10 <= along <= reach + 9:
-                    continue
-                distance = abs(delta.x() * unit.y() - delta.y() * unit.x())
-            if distance <= 8 and distance < best:
-                nearest, best = axis, distance
-        return nearest
+    def build_handles(self):
+        font = self.font()
+        font.setPixelSize(12)
+        font.setBold(True)
+        self.hit_regions = []
+        self.letter_paths = {}
+        margin = QtGui.QPainterPathStroker()
+        margin.setWidth(8)  # Four logical pixels outside the painted handle.
+        margin.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+        for (letter, axis, _), center, unit, reach, _ in self.segments():
+            if self.active_axis is not None and axis != self.active_axis:
+                continue
+            offset = QtCore.QPointF(9, -9) if unit is None else unit * (reach + 10)
+            path = QtGui.QPainterPath()
+            path.addText(center + offset + QtCore.QPointF(-4, 4), font, letter)
+            self.letter_paths[letter] = path
+            ink = _handle_ink(center, unit, reach, path.boundingRect())
+            self.hit_regions.append((axis, ink, margin.createStroke(ink)))
+
+    def pick(self, point, *, preserve_origin=False):
+        p = QtCore.QPointF(point)
+        # MOVE may use the origin itself as a face's base snap. Only reserve
+        # the small central disk; the shaft starts seven logical pixels out.
+        if preserve_origin and math.hypot(p.x() - self.center.x(), p.y() - self.center.y()) <= 3:
+            return None
+        near = None
+        # A painted arrow wins over another arrow's tolerance. Where two
+        # painted handles overlap, the last one drawn is visible on top.
+        for axis, ink, margin in reversed(self.hit_regions):
+            if ink.contains(p):
+                return axis
+            if near is None and margin.contains(p):
+                near = axis
+        return near
 
     def draw_guides(self, painter):
         for (_, axis, color), center, unit, _, _ in self.segments():
@@ -154,10 +207,6 @@ class AxisGizmo(QtWidgets.QWidget):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         self.draw_guides(painter)
-        font = painter.font()
-        font.setPixelSize(12)
-        font.setBold(True)
-        painter.setFont(font)
         for (letter, axis, color), center, unit, reach, forward in self.segments():
             if self.active_axis is not None and axis != self.active_axis:
                 continue
@@ -172,17 +221,12 @@ class AxisGizmo(QtWidgets.QWidget):
                     for dx in (-2.5, 2.5):
                         diagonal = QtCore.QPointF(dx, 2.5)
                         painter.drawLine(center - diagonal, center + diagonal)
-                label = center + QtCore.QPointF(9, -9)
             else:
-                tip = center + unit * reach
-                base = tip - unit * 13
-                wing = QtCore.QPointF(-unit.y(), unit.x()) * 5.3
+                base = center + unit * (reach - 13)
                 stroke(painter, center + unit * 7, base, color, 3)
                 painter.setPen(QtGui.QPen(OUTLINE, 1.1))
-                painter.drawPolygon(QtGui.QPolygonF([tip, base + wing, base - wing]))
-                label = tip + unit * 10
-            path = QtGui.QPainterPath()
-            path.addText(label + QtCore.QPointF(-4, 4), font, letter)
+                painter.drawPolygon(_arrowhead(center, unit, reach))
+            path = self.letter_paths[letter]
             painter.setPen(QtGui.QPen(OUTLINE, 2))
             painter.setBrush(color)
             painter.drawPath(path)
@@ -206,6 +250,7 @@ class CartesianTools(QtCore.QObject):
         self.timer.setInterval(32)
         self.timer.timeout.connect(self.refresh)
         self.panel.entry.textChanged.connect(self.schedule_refresh)
+        self.panel.selection_filter.changed.connect(self.mark_dirty)
         Gui.Selection.addObserver(self)
         App.addDocumentObserver(self)
         self.mdi.subWindowActivated.connect(self.schedule_attach)
@@ -298,11 +343,18 @@ class CartesianTools(QtCore.QObject):
             self.cursor_key = key
         command = self.panel.point_command
         axis = getattr(command, "axis", None)
-        if axis is not None and self.panel.pointer is not None and self.panel.pointer.active():
-            anchor = command.last_point
+        face_target = getattr(command, "target", None) if getattr(command, "command", "") == "MOVE" else None
+        if (axis is not None or face_target is not None) and self.panel.pointer is not None and self.panel.pointer.active():
+            anchor = command.last_point if command.last_point is not None else face_target.center
         elif self.idle():
             if self.dirty:
-                self.center = selection_center(selected_objects(App.ActiveDocument, whole_bodies=True))
+                if self.panel.selection_filter.currentData() == "Face":
+                    try:
+                        self.center = face_targets(App.ActiveDocument).center
+                    except (ValueError, RuntimeError):
+                        self.center = None
+                else:
+                    self.center = selection_center(selected_objects(App.ActiveDocument, whole_bodies=True))
                 self.dirty = False
             anchor = self.center
         else:
@@ -318,6 +370,32 @@ class CartesianTools(QtCore.QObject):
             self.gizmo.place(center, screen_axes(self.view, anchor), axis)
         else:
             self.gizmo.hide()
+
+    def axis_at_screen(self, screen, *, preserve_origin=False):
+        self.refresh()
+        if self.gizmo is None or not self.gizmo.isVisible():
+            return None
+        ratio = self.canvas.devicePixelRatioF()
+        pos = QtCore.QPointF(screen[0] / ratio, (self.view.getSize()[1] - 1 - screen[1]) / ratio)
+        return self.gizmo.pick(self.gizmo.mapFromGlobal(self.canvas.mapToGlobal(pos)),
+                               preserve_origin=preserve_origin)
+
+    def press_handle(self, view, event):
+        if (event.type() != QtCore.QEvent.Type.MouseButtonPress
+                or event.button() != QtCore.Qt.MouseButton.LeftButton
+                or event.modifiers() or not primary_pointer_event(event) or not self.idle()
+                or self.gizmo is None or view != self.view or view != self.main.getActiveWindow()):
+            return False
+        self.refresh()
+        if not self.gizmo.isVisible():
+            return False
+        point = self.gizmo.mapFromGlobal(event.globalPosition())
+        axis = self.gizmo.pick(point)
+        if axis is None:
+            return False
+        self.consume_release = True
+        self.panel.start_axis_move(axis, event.globalPosition().toPoint())
+        return True
 
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
@@ -340,22 +418,12 @@ class CartesianTools(QtCore.QObject):
                 return True
             return False
         self.consume_release = False
-        if event.modifiers() or not self.idle() or self.view != self.main.getActiveWindow():
-            return False
-        self.refresh()
-        if not self.gizmo.isVisible():
-            return False
-        point = self.gizmo.mapFromGlobal(event.globalPosition().toPoint())
-        axis = self.gizmo.pick(point)
-        if axis is None:
-            return False
-        self.consume_release = True
-        self.panel.start_axis_move(axis)
-        return True
+        return self.press_handle(self.view, event)
 
     def close(self):
         self.timer.stop()
         self.panel.entry.textChanged.disconnect(self.schedule_refresh)
+        self.panel.selection_filter.changed.disconnect(self.mark_dirty)
         self.mdi.subWindowActivated.disconnect(self.schedule_attach)
         self.mdi = None
         Gui.Selection.removeObserver(self)

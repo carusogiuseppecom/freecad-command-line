@@ -3,7 +3,7 @@ import FreeCADGui as Gui
 import Part
 from PySide import QtCore, QtWidgets
 
-from . import groups
+from . import groups, selection_cycling
 from .group_mode import group_mode
 from .move_preview import parent_placement
 from .navigation import primary_pointer_event
@@ -15,6 +15,12 @@ _GROUP_STAGES = {"MOVE", "3DROTATE", "MIRROR", "MIRROR3D", "UNION", "TRIM",
 _OBJECT_STAGES = _GROUP_STAGES | {"group", "ungroup", "edit", "extrude", "scale", "subtract_base",
                                   "slice", "slice_region", "slice_solid"}
 _BACKGROUND = object()
+
+
+class _CyclePick:
+    def __init__(self, choices, screen):
+        self.choices = choices
+        self.screen = screen
 
 
 def selection_owner(root, path, whole_bodies=False):
@@ -67,6 +73,7 @@ class AltClickSelection(QtCore.QObject):
         self.dragged = False
         self.revision = 0
         self.pick_points = {}
+        self.cycle_menu = None
         Gui.Selection.addObserver(self, 0)
         group_mode.changed.connect(self.invalidate)
         panel.selection_filter.changed.connect(self.invalidate)
@@ -74,6 +81,9 @@ class AltClickSelection(QtCore.QObject):
 
     def invalidate(self, *_):
         self.revision += 1
+        if self.cycle_menu is not None:
+            self.cycle_menu.close()
+            self.cycle_menu = None
         self.pressed = self.view = self.group_click = None
         self.pick_points.clear()
 
@@ -173,14 +183,69 @@ class AltClickSelection(QtCore.QObject):
         stage = self.panel.selection
         return group_mode.enabled and (stage is None or stage.mode in _GROUP_STAGES)
 
-    @staticmethod
-    def on_cartesian_arrow(view, event):
-        tool = getattr(Gui.activeWorkbench(), "cartesian", None)
-        if tool is None or tool.view != view or tool.gizmo is None or not tool.idle():
-            return False
-        tool.refresh()
-        gizmo = tool.gizmo
-        return gizmo.isVisible() and gizmo.pick(gizmo.mapFromGlobal(event.globalPosition().toPoint())) is not None
+    def ambiguous_pick(self, view, widget, event):
+        stage = self.panel.selection
+        if selection_cycling.mode() != 2 or not (self.idle_selection() or stage is not None):
+            return None
+        key = self.panel.selection_filter.currentData()
+        if stage is not None and not key and not self.object_stage():
+            return None  # Let commands with their own subelement picker handle the click.
+        ratio = widget.devicePixelRatioF()
+        pos = event.position()
+        screen = round(pos.x() * ratio), view.getSize()[1] - 1 - round(pos.y() * ratio)
+        if stage is not None and stage.mode == "MOVE" and key == "Face" and not event.modifiers():
+            if stage.face_hit is not None and stage.move_snaps.resolve(screen, None) is not None:
+                return None  # An acquired source grip identifies the intended face.
+        choices = selection_cycling.candidates(view, App.ActiveDocument, screen, key)
+        return _CyclePick(choices, screen) if len(choices) > 1 else None
+
+    def choose_overlap(self, view, click, position, additive):
+        doc, stage, revision = App.ActiveDocument, self.panel.selection, self.revision
+
+        def current():
+            return (revision == self.revision and doc == App.ActiveDocument and stage is self.panel.selection
+                    and self.panel.point_command is None and Gui.activeDocument() is not None
+                    and Gui.activeDocument().activeView() == view)
+
+        def pick(choice):
+            if not current():
+                return
+            try:
+                if doc.getObject(choice.owner.Name) != choice.owner or choice.root.Document != doc:
+                    return
+                if choice.path and not choice.root.getSubObject(choice.path):
+                    return
+            except (ReferenceError, RuntimeError):
+                return  # The object was removed while the popup was open.
+            point = tuple(choice.hit[k] for k in ("x", "y", "z"))
+            if stage is not None and stage.mode == "MOVE" and not additive:
+                if self.panel.selection_filter.currentData() == "Face":
+                    self.panel.grab_face(stage, choice.hit)
+                else:
+                    self.panel.grab_move(stage, choice.owner.Name, choice.hit["Component"],
+                                         App.Vector(*point), click.screen)
+            elif not choice.path:
+                before = set(selected_objects(doc, whole_bodies=True)) if additive else set()
+                self.finish_object_click((doc, stage, revision, choice.owner, additive, before, point))
+            else:
+                root, path = choice.root, choice.path
+                if additive and any(item.Object == root and path in item.SubElementNames
+                                    for item in Gui.Selection.getSelectionEx(doc.Name, 0)):
+                    Gui.Selection.removeSelection(root, path)
+                else:
+                    if not additive:
+                        Gui.Selection.clearSelection(doc.Name)
+                    Gui.Selection.addSelection(doc.Name, root.Name, path, *point)
+
+        def clear():
+            if current():
+                Gui.Selection.clearSelection(doc.Name)
+
+        self.cycle_menu = selection_cycling.choose(Gui.getMainWindow(), position, click.choices, pick, clear)
+        self.cycle_menu.aboutToHide.connect(self.forget_menu)
+
+    def forget_menu(self):
+        self.cycle_menu = None
 
     def record_object_click(self, doc, view, widget, position, additive):
         stage = self.panel.selection
@@ -328,6 +393,9 @@ class AltClickSelection(QtCore.QObject):
             self.pressed = self.view = self.group_click = None
             if self.dragged or (event.position() - self.start).manhattanLength() > QtWidgets.QApplication.startDragDistance():
                 return consume
+            if isinstance(click, _CyclePick):
+                self.choose_overlap(view, click, event.globalPosition().toPoint(), bool(event.modifiers()))
+                return True
             if click is _BACKGROUND:
                 if not event.modifiers():
                     self.finish_background_click(view)
@@ -368,14 +436,22 @@ class AltClickSelection(QtCore.QObject):
             self.view = view
         elif parent is None or not parent.inherits("Gui::TreeWidget") or watched != parent.viewport():
             return False
+        if self.view is not None:
+            tool = getattr(Gui.activeWorkbench(), "cartesian", None)
+            if not mod and tool is not None and tool.press_handle(self.view, event):
+                self.revision += 1
+                self.view = None
+                return True
+            cycle = self.ambiguous_pick(self.view, watched, event)
+            if cycle is not None:
+                self.revision += 1
+                self.group_click = cycle
+                self.pressed, self.start = watched, event.position()
+                self.consume, self.dragged = True, False
+                return True
         self.group_click = self.record_object_click(App.ActiveDocument, self.view, watched, event.position(), bool(mod))
         if not alt and self.group_click is None:
             self.view = None
-            return False
-        # A plain click on the translation gizmo must reach its own canvas
-        # filter. Other grouped geometry gets one complete, atomic click.
-        if self.view is not None and not mod and self.on_cartesian_arrow(self.view, event):
-            self.view = self.group_click = None
             return False
         self.consume = alt or (self.view is not None and self.panel.selection is not None)
         self.pressed = watched

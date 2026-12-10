@@ -1,6 +1,6 @@
 # Disegno a comandi per FreeCAD
 
-Versione 0.8.21 per FreeCAD 26.3 su Windows a 64 bit.
+Versione 0.8.23 per FreeCAD 26.3 su Windows a 64 bit.
 
 ## Avvio
 
@@ -79,7 +79,25 @@ Apri la freccia del pulsante **Filtro di selezione** nella barra **Riga di coman
 
 Durante la selezione, un clic sinistro sullo sfondo vuoto della vista 3D deseleziona tutti gli oggetti o sottoelementi selezionati nel disegno attivo. Durante un comando che richiede un punto, il clic continua a indicare quel punto.
 
+Le frecce cartesiane hanno priorità sulla geometria visibile sotto il cursore. Puoi prendere lo stelo, la punta o la lettera dell’asse, anche sopra un’altra faccia. La linea guida che attraversa la vista lascia liberi i clic per indicare la destinazione.
+
+Con **`SELECTIONCYCLING = 2`** (impostazione iniziale), un clic di selezione che incontra più candidati apre un elenco vicino al cursore. **No Filter** elenca gli oggetti, mentre **Face**, **Edge** e **Vertex** distinguono anche gli elementi dello stesso pezzo. Passa su una voce per evidenziarla e clicca per selezionarla. Puoi anche usare **↑/↓** e **Invio**. **Esc** chiude l’elenco e conserva la selezione, **Nessuno** la svuota. Digita **`SELECTIONCYCLING = 0`** per tornare alla selezione diretta. La preferenza si conserva al riavvio.
+
 Per raccordare due spigoli di un pezzo, scegli **Edge**, clicca il primo e aggiungi il secondo con **Ctrl+clic** o **Alt+clic**, poi avvia `FILLET`. I comandi che chiedono esplicitamente una faccia o uno spigolo possono acquisirli anche in **No Filter**.
+
+### Spostare una faccia, un foro o una cava
+
+Scegli **Face** e clicca una faccia del solido, anche in X-ray. Le frecce **X/Y/Z** appaiono al centro della selezione. Trascina una freccia e rilasciala per confermare. Per una misura precisa, clicca la freccia, indica il verso con il mouse, digita la distanza in millimetri e premi **Invio**. Puoi anche avviare prima `MOVE` e scegliere la faccia durante il comando. **Esc** annulla l’anteprima e **Ctrl+Z** annulla la modifica confermata.
+
+- **Foro** — clicca la parete cilindrica interna e scegli una direzione nel piano di apertura. Il foro cambia posizione mantenendo diametro e profondità.
+- **Parete piana** — spostala lungo la normale per estendere o accorciare il pezzo. Sulla parete terminale di una cava questo cambia la lunghezza della cava.
+- **Cava intera** — aggiungi le sue pareti laterali con **Alt+clic** o **Ctrl+clic**, scegli una freccia nel piano di apertura e indica lo spostamento. L’ingombro della cava rimane uguale.
+
+Con **Snap Lock** attivo, `MOVE` mostra gli agganci anche con il filtro **Face**, in vista ombreggiata e in X-ray. Passa sul punto desiderato: il simbolo diventa giallo e accanto al cursore compare **Centro**, **Punto medio** o **Estremità**. Puoi usare gli spigoli dello stesso pezzo e quelli di altri oggetti. Se attivi singole modalità nella barra degli snap, vedrai gli agganci corrispondenti.
+
+Per allineare un foro a una cava lungo X, seleziona la parete cilindrica, clicca la freccia **X**, passa sullo spigolo della cava e clicca quando appare **Punto medio**. Funziona anche trascinando la freccia fino allo snap. Il centro del foro assume la coordinata X del punto agganciato. Per un movimento libero, avvia `MOVE`, passa sulla parete del foro, clicca **Centro** come punto base e poi lo snap di destinazione. Se il riferimento è più alto o più basso, il foro si sposta nel piano di apertura e conserva la profondità.
+
+La traslazione del foro o della cava richiede un’apertura a sezione costante su una faccia piana. Sono supportate aperture passanti e cieche con fondo piano. Se la nuova posizione attraversa il bordo del pezzo o intercetta un’altra apertura, il comando segnala il problema. I solidi semplici importati vengono modificati sullo stesso oggetto. Per primitive parametriche e Body viene creato un risultato di modifica diretta e l’oggetto precedente resta nel documento.
 
 ### Gruppi di oggetti
 
