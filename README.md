@@ -1,6 +1,6 @@
 # Disegno a comandi per FreeCAD
 
-Versione 0.8.14 per FreeCAD 26.3 su Windows a 64 bit. Le entità 2D si modificano con Draft e i solidi con Part.
+Versione 0.8.21 per FreeCAD 26.3 su Windows a 64 bit.
 
 ## Avvio
 
@@ -35,6 +35,7 @@ In **X-ray**, durante un comando di disegno o di spostamento, attiva **Snap Lock
 | `POLYSOLID` | Disegna una parete lungo una spezzata. `H` imposta l’altezza, `W` la larghezza e `J` l’allineamento. Invio crea il solido, `C` chiude il percorso. |
 | `REGION` o `REG` | Seleziona i contorni chiusi, poi premi Invio. |
 | `EXTRUDE` o `EXT` | Seleziona una o più regioni e conferma con Invio. Muovi il mouse per vedere l’estrusione e clicca per crearla, oppure digita l’altezza in mm e premi Invio. |
+| `EDIT` | Seleziona un oggetto e premi **EDIT** nella barra **Modifica geometria**, oppure digita `EDIT` e clicca l’oggetto. Modifica le quote in mm e conferma con **Invio**. Per gli oggetti senza quote riconosciute il comando apre la scheda **Dati** di FreeCAD. |
 | `PRESSPULL` | Clicca una faccia piana. Digita la distanza con segno in mm oppure sposta il cursore e clicca per confermare. |
 | `SUBTRACT` o `SU` | Seleziona la base e premi Invio. Seleziona gli oggetti da sottrarre e premi Invio. Funziona su solidi o su regioni complanari. |
 | `SLICE` | Seleziona un solido e una regione piana che lo attraversa. Il taglio crea un oggetto per ogni pezzo. |
@@ -44,18 +45,25 @@ In **X-ray**, durante un comando di disegno o di spostamento, attiva **Snap Lock
 | `FILLET` o `F` | Seleziona due bordi di un profilo 2D oppure uno o più spigoli dello stesso solido. Al prompt del raggio digita una misura in mm, oppure premi Invio per usare quella proposta. Il valore iniziale è 1 mm. Puoi scegliere esplicitamente `FILLET2D` o `FILLETEDGE`. |
 | `TRIM` o `TR` | Seleziona i contorni di taglio e premi Invio. Clicca sul tratto dell'altro oggetto da eliminare e premi Invio. |
 | `MOVE` o `M` | Clicca il punto dell'oggetto da afferrare, poi la destinazione. Per spostare più pezzi, selezionali con Alt+clic o Ctrl+clic, premi Invio e indica punto base e destinazione. |
+| `GROUP` | Seleziona almeno due oggetti con Alt+clic o Ctrl+clic e digita `GROUP`. Se avvii prima il comando, premi Invio dopo aver scelto gli oggetti. |
+| `UNGROUP` | Seleziona un membro o il gruppo nell’albero e digita `UNGROUP`. Gli oggetti tornano selezionabili singolarmente. |
 | `SCALE` o `SC` | Seleziona un oggetto, indica il punto base e digita il fattore di scala. Puoi anche spostare il mouse e cliccare per confermare l’anteprima. |
 | `3DROTATE` | Seleziona gli oggetti e premi Invio. Scegli il punto base e l’asse di rotazione, poi indica l’angolo in gradi con il mouse o da tastiera. |
 | `MIRROR` o `MI` | Seleziona gli oggetti, conferma e indica due punti dell'asse sul piano XY. Crea una copia speculare. |
 | `MIRROR3D` | Seleziona gli oggetti, conferma e definisci un piano con tre punti, oppure digita `XY`, `YZ` o `ZX` per un piano passante per l'origine. |
 | `MEA` o `MEASUREGEOM` | Mostra le opzioni di misura. Puoi anche digitare un'opzione insieme al comando, ad esempio `MEA D`. |
-| `DWG` | Apre il selettore file. Puoi anche digitare `DWG "C:\Disegni\Piastra uno.dwg"`. |
+| `DWG`, `DXF` | Apre un disegno con geometrie 2D e solidi 3D. Puoi digitare anche il percorso, per esempio `DWG "C:\Disegni\Piastra uno.dwg"`. |
+| `EXPORTDXF`, `DXFOUT` | Salva la selezione o l’intero disegno come DXF modificabile in AutoCAD. Accetta anche un percorso tra virgolette. |
 
 Per i punti puoi cliccare nella vista o digitare coordinate sul piano XY, in millimetri. Usa `100,50` per un punto assoluto, `@100,0` per uno spostamento dal punto precedente e `@50<45` per una distanza con angolo in gradi. Usa il punto per i decimali. `Esc` interrompe il comando corrente. Gli eventuali segmenti già creati restano nel disegno. Invio a riga vuota ripete l'ultimo comando di disegno, modellazione o misura.
 
 Nella barra **Griglia e snap**, **Griglia XY** mostra o nasconde la griglia per la vista attiva. In vista dall'alto puoi vederne tutta la superficie. **Snap Lock** attiva gli snap selezionati. I pulsanti successivi controllano griglia, estremità, punto medio, centro, intersezione e perpendicolare. Lo snap alla griglia richiede che la griglia sia visibile. Gli snap si applicano ai punti scelti con il mouse.
 
 Con `LINE` ogni segmento è un oggetto modificabile. Per tracciare un segmento lungo 25 mm, clicca il punto iniziale, sposta il cursore nel verso desiderato, digita `25` e premi **Invio**. Con **F8** puoi seguire uno degli assi. Puoi anche unire direttamente due snap a quote Z diverse.
+
+Per portare un segmento esistente a 25 mm, selezionalo, avvia `EDIT` e scrivi `25` in **Lunghezza**. Il primo estremo resta fermo e il secondo si sposta lungo la direzione originale, anche per una linea inclinata in 3D. Su un cilindro puoi scegliere **Raggio** o **Diametro** e modificare anche **Altezza** nella stessa finestra. **Tab** passa al campo successivo, **Esc** annulla e **Ctrl+Z** ripristina le quote dopo la conferma.
+
+Se usi una maniglia gialla di Draft per spostare un estremo, clicca un campo delle coordinate o raggiungilo con **Tab**. Mentre scrivi puoi muovere il mouse senza cambiare i valori. Premi **Invio** per posizionare l’estremo. Per riprendere col mouse, fai un clic nella vista e un secondo clic nel punto di destinazione. Le quote della maniglia seguono le modalità di coordinate e spostamento di Draft.
 
 Con `CIRCLE`, dopo il centro, `20` crea un diametro di 20 mm. Per un raggio di 6,25 mm digita `R`, premi Invio e inserisci `6,25`. Con il mouse il cerchio passa sempre per il punto indicato sul piano del disegno. La riga di comando mostra la misura durante l’anteprima.
 
@@ -64,6 +72,24 @@ Il piano iniziale del cerchio è XY. Digita `XY`, `XZ` o `YZ` (sono ammessi anch
 La griglia si vede sullo sfondo con linee sottili e poco contrastate. Le divisioni principali sono leggermente più marcate. I contorni disegnati restano in primo piano anche quando coincidono con una linea della griglia.
 
 ## Quote e selezione
+
+### Filtro di selezione
+
+Apri la freccia del pulsante **Filtro di selezione** nella barra **Riga di comando**. In **No Filter**, la modalità iniziale, un clic su un vertice, uno spigolo o una faccia seleziona ed evidenzia l’intero oggetto. Con **Vertex**, **Edge** o **Face** selezioni rispettivamente un vertice, uno spigolo o una faccia. L’icona del pulsante mostra il filtro attivo.
+
+Durante la selezione, un clic sinistro sullo sfondo vuoto della vista 3D deseleziona tutti gli oggetti o sottoelementi selezionati nel disegno attivo. Durante un comando che richiede un punto, il clic continua a indicare quel punto.
+
+Per raccordare due spigoli di un pezzo, scegli **Edge**, clicca il primo e aggiungi il secondo con **Ctrl+clic** o **Alt+clic**, poi avvia `FILLET`. I comandi che chiedono esplicitamente una faccia o uno spigolo possono acquisirli anche in **No Filter**.
+
+### Gruppi di oggetti
+
+Nella barra **Gruppi**, il pulsante **ACTIVE/DEACTIVATE GROUP** decide cosa seleziona un clic. Quando è premuto, cliccando uno dei pezzi selezioni i membri visibili e selezionabili del suo gruppo. Puoi così spostarli insieme con `MOVE` o con una freccia degli assi. Quando il pulsante è spento puoi scegliere e spostare un solo pezzo. Gli altri mantengono la loro posizione e il gruppo rimane disponibile. Puoi cambiare la stessa impostazione dalla riga di comando con `GROUP ON` o `GROUP OFF`.
+
+Ad esempio, seleziona tre segmenti con **Alt+clic**, esegui `GROUP`, poi clicca un segmento e la freccia **Z** per alzarli insieme. Per aggiungere un quarto segmento, selezionalo insieme a un membro e ripeti `GROUP`. Se gli oggetti provengono da due gruppi, il comando li riunisce. `UNGROUP` scioglie il gruppo anche quando la selezione per gruppi è spenta. I gruppi si salvano nel file **FCStd** e il pulsante ricorda la tua preferenza anche al riavvio.
+
+I filtri **Vertex**, **Edge** e **Face** permettono di selezionare un singolo elemento anche quando la selezione per gruppi è attiva.
+
+### Spostamento
 
 Il cursore nella vista 3D segue gli assi del disegno. X è rosso, Y verde e Z blu. Seleziona un oggetto per mostrare le tre frecce al centro della selezione. Ogni freccia ha una linea guida del suo colore che attraversa la vista in entrambi i versi. Passa su una freccia per evidenziare la sua guida. Cliccala e la guida scelta rimane visibile mentre sposti l’anteprima. Porta il mouse nel verso desiderato e digita una distanza in millimetri, ad esempio `25`, poi premi **Invio**. Puoi anche confermare la posizione con un clic. Se un asse è visto di punta, il cerchio al centro indica uno spostamento in profondità.
 
@@ -96,8 +122,6 @@ Premi **Tab** per modificare la prima quota e ancora **Tab** per la seconda. Con
 Con `REC`, dopo il primo angolo premi **Tab** per aprire i campi delle quote vicino al cursore. **Maiusc+Tab** torna al campo precedente. I campi accettano misure in mm con punto o virgola decimale. Nella riga di comando usa il punto per i decimali del primo lato, perché la virgola separa anche le coordinate.
 
 Nell’ambiente **Disegno a comandi**, tieni premuto **Alt** e clicca gli oggetti da aggiungere alla selezione nella vista 3D o nell’albero del modello. Ripeti **Alt+clic** sullo stesso elemento per toglierlo. Puoi usare anche **Ctrl+clic**. Se avvii prima `MOVE`, tieni premuto Alt fin dal primo clic, componi il gruppo e premi **Invio**. Scegli poi il punto base e la destinazione comuni.
-
-Nel menu **Selezione** accanto alla riga di comando scegli **Tutto**, **Vertici**, **Spigoli** o **Facce**. Il filtro si applica ai clic nella vista 3D. Per un raccordo 3D su più bordi, scegli **Spigoli** e usa **Alt+clic** o **Ctrl+clic** su ogni bordo.
 
 ## Regioni
 
@@ -137,6 +161,8 @@ Con **Orto (F8)** attivo, `3DROTATE` aggancia l’angolo al multiplo di **90°**
 
 Nella vista 3D tieni premuto **Maiusc** e trascina con il pulsante centrale della rotellina. Il trascinamento orizzontale gira attorno all'asse Z del disegno. Quello verticale inclina la vista attorno all'asse orizzontale dello schermo. Il centro dell'orbita segue la selezione o, a selezione vuota, la geometria visibile.
 
+Con lo stile di navigazione **CAD**, trascina con il pulsante centrale per il pan e gira la rotellina per lo zoom. Puoi usarli anche mentre scegli i punti di un disegno.
+
 ## Misure
 
 | Opzione | Uso |
@@ -153,14 +179,24 @@ Durante `MEA` gli spigoli e le facce mantengono il proprio colore al passaggio d
 
 Per distanza e angolo puoi digitare anche la coordinata Z. Le misure usano mm, mm², mm³ e gradi.
 
-## Apertura DWG
+## Esportazione DXF per AutoCAD
+
+Per esportare **tutto il modello**, deseleziona gli oggetti e digita `EXPORTDXF`. Per esportarne **solo alcuni**, selezionali prima del comando. Scegli il percorso e premi **Salva**. Puoi anche usare il pulsante **Esporta DXF modificabile 2D + 3D** nel workbench o, per una selezione, il filtro omonimo in **File → Esporta**.
+
+Il file è un DXF AutoCAD 2010 in millimetri. I solidi del modello diventano entità `3DSOLID` modificabili con i comandi solidi di AutoCAD. Le regioni planari supportate rimangono regioni, le linee e le curve restano entità di disegno. I layer mantengono i nomi e lo stato acceso/spento. Conserva il file `.FCStd` per ritrovare parametri, vincoli e cronologia delle operazioni in FreeCAD.
+
+L’esportatore integrato gestisce i solidi analitici supportati, tra cui scatole e cilindri, anche senza AutoCAD. Per solidi con superfici o bordi più complessi può usare il traduttore STEP e Core Console di un’installazione locale di AutoCAD per Windows. Il destinatario apre direttamente il DXF. Se manca il traduttore richiesto o una geometria non è supportata, il comando segnala l’errore e conserva il file di destinazione precedente.
+
+## Apertura e importazione DWG e DXF
 
 Se **Griglia XY** è attiva quando apri un DWG dalla riga di comando, la nuova vista mostra il reticolo. La griglia segue zoom e spostamenti anche per disegni lontani dall'origine. Quando riduci lo zoom, le linee visibili si diradano a multipli del passo di snap.
 
-Il comando `DWG` avvia **GNU LibreDWG 0.15** in locale, converte una copia temporanea in DXF e apre il risultato in un nuovo documento FreeCAD. Il motore di importazione DXF può mostrare le opzioni di importazione di FreeCAD. Il bottone **Apri DWG** usa lo stesso percorso.
+Per aprire un disegno usa il pulsante **Apri DWG/DXF** oppure digita `DWG` o `DXF`. Da **File → Apri** scegli il filtro **Disegno a comandi DWG/DXF 2D + 3D**. Lo stesso filtro in **File → Importa** aggiunge la geometria al documento corrente. Salva il risultato come `.FCStd` per continuare a lavorarci.
 
-L'add-on usa `dwg2dxf.exe` incluso quando FreeCAD non trova già un eseguibile LibreDWG configurato. Per usare lo stesso eseguibile anche con **File → Apri**, seleziona **LibreDWG** in **Preferenze → Import/Export → DWG** e indica `vendor/libredwg/dwg2dxf.exe` nella cartella dell'add-on.
+Per i DWG, LibreDWG converte una copia temporanea in DXF. Il lettore usa il convertitore LibreDWG configurato nelle preferenze DWG oppure quello incluso. Per i DXF legge direttamente il disegno, in formato testo o binario. Il motore DXF di FreeCAD importa la geometria 2D. Il lettore ACIS incluso ricostruisce le entità `3DSOLID` come solidi Part separati, comprese le istanze di blocchi con le loro trasformazioni.
 
-Il flusso è pensato per il 2D. La conversione DXF può perdere entità, in particolare solidi DWG 3D e oggetti applicativi. Salva il risultato come `.FCStd` per continuare a lavorarci in FreeCAD.
+Alcuni DWG complessi producono un DXF con le voci dei solidi ma privo dei dati geometrici corrispondenti. L’add-on verifica i dati 3D del modello prima di aprirlo. Se LibreDWG li ha omessi e sul PC Windows è installato AutoCAD con Core Console, l’add-on ripete la conversione in locale su una copia temporanea, con un profilo isolato. Se Core Console non è disponibile, puoi esportare il DWG originale come **DXF 2013 o successivo** con un CAD che conservi i solidi e aprire il DXF risultante. Per i disegni grandi, FreeCAD mostra l’avanzamento della ricostruzione delle entità 3D.
+
+Il lettore 3D supporta corpi chiusi descritti con dati SAT o SAB. Se riconosce un’entità ACIS che non può ricostruire, segnala il tipo e l’identificativo dell’entità e interrompe l’importazione. Tra i casi esclusi ci sono superfici ACIS aperte, entità `REGION` e alcune geometrie definite da formule. Gli oggetti specializzati delle applicazioni CAD e i riferimenti esterni dipendono dai dati presenti nel file. [Sorgenti e licenze del lettore ACIS](cad_command_line/_inventorloader/NOTICE.md)
 
 LibreDWG è eseguito come programma separato e usa GNU libiconv 1.18. Le licenze sono in `vendor/libredwg/` e i sorgenti corrispondenti in `vendor/corresponding-source/`. [Release LibreDWG 0.15](https://github.com/LibreDWG/libredwg/releases/tag/0.15) · [Release GNU libiconv 1.18](https://lists.gnu.org/archive/html/info-gnu/2024-12/msg00004.html)

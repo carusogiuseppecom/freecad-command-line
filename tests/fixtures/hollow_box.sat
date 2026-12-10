@@ -1,0 +1,225 @@
+21500 222 2 24
+16 Autodesk AutoCAD 20 ASM 228.7.9.65535 NT 0
+1 9.999999999999999547e-07 1.000000000000000036e-10
+asmheader $-1 -1 @13 228.7.9.65535 #
+body $-1 -1 $-1 $2 $-1 $3 #
+lump $-1 -1 $-1 $-1 $4 $1 #
+transform $-1 -1 1 0 0 0 1 0 0 0 1 105 5 5 1 no_rotate no_reflect no_shear #
+shell $-1 -1 $-1 $5 $-1 $6 $-1 $2 #
+shell $-1 -1 $-1 $-1 $-1 $7 $-1 $2 #
+face $8 -1 $-1 $9 $10 $4 $-1 $11 forward single #
+face $12 -1 $-1 $13 $14 $5 $-1 $15 reversed single #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $6 1 5 1 0 #
+face $16 -1 $-1 $17 $18 $4 $-1 $19 reversed single #
+loop $-1 -1 $-1 $-1 $20 $6 #
+plane-surface $-1 -1 $-1 0 0 5 0 0 1 1 0 0 forward_v I I I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $7 1 6 1 0 #
+face $21 -1 $-1 $22 $23 $5 $-1 $24 forward single #
+loop $-1 -1 $-1 $-1 $25 $7 #
+plane-surface $-1 -1 $-1 0 0 3 0 0 1 1 0 0 forward_v I I I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $9 1 5 2 0 #
+face $26 -1 $-1 $27 $28 $4 $-1 $29 reversed single #
+loop $-1 -1 $-1 $-1 $30 $9 #
+plane-surface $-1 -1 $-1 0 0 -5 0 0 1 1 0 0 forward_v I I I I #
+coedge $-1 -1 $-1 $31 $32 $33 $34 forward $10 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $13 1 6 2 0 #
+face $35 -1 $-1 $36 $37 $5 $-1 $38 forward single #
+loop $-1 -1 $-1 $-1 $39 $13 #
+plane-surface $-1 -1 $-1 0 0 -3 0 0 1 1 0 0 forward_v I I I I #
+coedge $-1 -1 $-1 $40 $41 $42 $43 reversed $14 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $17 1 5 3 0 #
+face $44 -1 $-1 $45 $46 $4 $-1 $47 reversed single #
+loop $-1 -1 $-1 $-1 $48 $17 #
+plane-surface $-1 -1 $-1 0 -5 0 0 1 -0 -0 0 1 forward_v I I I I #
+coedge $-1 -1 $-1 $49 $50 $51 $52 forward $18 $-1 #
+coedge $-1 -1 $-1 $53 $20 $54 $55 forward $10 $-1 #
+coedge $-1 -1 $-1 $20 $53 $56 $57 forward $10 $-1 #
+coedge $-1 -1 $-1 $58 $59 $20 $34 reversed $60 $-1 #
+edge $61 -1 $-1 $62 -5 $63 5 $33 $64 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $22 1 6 3 0 #
+face $65 -1 $-1 $66 $67 $5 $-1 $68 forward single #
+loop $-1 -1 $-1 $-1 $69 $22 #
+plane-surface $-1 -1 $-1 0 -3 0 0 1 -0 -0 0 1 forward_v I I I I #
+coedge $-1 -1 $-1 $70 $71 $72 $73 reversed $23 $-1 #
+coedge $-1 -1 $-1 $74 $25 $75 $76 reversed $14 $-1 #
+coedge $-1 -1 $-1 $25 $74 $77 $78 reversed $14 $-1 #
+coedge $-1 -1 $-1 $79 $80 $25 $43 forward $81 $-1 #
+edge $82 -1 $-1 $83 -3 $84 3 $42 $85 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $27 1 5 6 0 #
+face $86 -1 $-1 $87 $88 $4 $-1 $89 reversed single #
+loop $-1 -1 $-1 $-1 $90 $27 #
+plane-surface $-1 -1 $-1 -5 0 0 1 0 0 0 0 -1 forward_v I I I I #
+coedge $-1 -1 $-1 $91 $56 $92 $93 forward $28 $-1 #
+coedge $-1 -1 $-1 $94 $30 $91 $95 forward $18 $-1 #
+coedge $-1 -1 $-1 $30 $94 $96 $97 forward $18 $-1 #
+coedge $-1 -1 $-1 $59 $58 $30 $52 reversed $60 $-1 #
+edge $98 -1 $-1 $99 -5 $100 5 $51 $101 forward @7 unknown #
+coedge $-1 -1 $-1 $32 $31 $102 $103 forward $10 $-1 #
+coedge $-1 -1 $-1 $104 $105 $31 $55 reversed $88 $-1 #
+edge $106 -1 $-1 $63 -5 $107 5 $54 $108 forward @7 unknown #
+coedge $-1 -1 $-1 $48 $109 $32 $57 reversed $28 $-1 #
+edge $110 -1 $-1 $111 -5 $62 5 $56 $112 forward @7 unknown #
+coedge $-1 -1 $-1 $51 $33 $109 $113 forward $60 $-1 #
+coedge $-1 -1 $-1 $33 $51 $104 $114 reversed $60 $-1 #
+loop $-1 -1 $-1 $-1 $58 $87 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $34 1 5 24 0 #
+vertex $115 -1 $-1 $34 0 $116 #
+vertex $117 -1 $-1 $34 1 $118 #
+straight-curve $-1 -1 $-1 5 0 5 0 1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $36 1 6 6 0 #
+face $119 -1 $-1 $120 $121 $5 $-1 $122 forward single #
+loop $-1 -1 $-1 $-1 $123 $36 #
+plane-surface $-1 -1 $-1 -3 0 0 1 0 0 0 0 -1 forward_v I I I I #
+coedge $-1 -1 $-1 $75 $124 $125 $126 reversed $37 $-1 #
+coedge $-1 -1 $-1 $127 $39 $128 $129 reversed $23 $-1 #
+coedge $-1 -1 $-1 $39 $127 $124 $130 reversed $23 $-1 #
+coedge $-1 -1 $-1 $80 $79 $39 $73 forward $81 $-1 #
+edge $131 -1 $-1 $132 -3 $133 3 $72 $134 forward @7 unknown #
+coedge $-1 -1 $-1 $41 $40 $135 $136 reversed $14 $-1 #
+coedge $-1 -1 $-1 $137 $69 $40 $76 forward $37 $-1 #
+edge $138 -1 $-1 $139 -3 $83 3 $75 $140 forward @7 unknown #
+coedge $-1 -1 $-1 $141 $142 $41 $78 forward $121 $-1 #
+edge $143 -1 $-1 $84 -3 $144 3 $77 $145 forward @7 unknown #
+coedge $-1 -1 $-1 $72 $42 $142 $146 forward $81 $-1 #
+coedge $-1 -1 $-1 $42 $72 $137 $147 reversed $81 $-1 #
+loop $-1 -1 $-1 $-1 $80 $120 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $43 1 6 24 0 #
+vertex $148 -1 $-1 $43 0 $149 #
+vertex $150 -1 $-1 $43 1 $151 #
+straight-curve $-1 -1 $-1 3 0 3 0 1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $45 1 5 12 0 #
+face $152 -1 $-1 $-1 $60 $4 $-1 $153 reversed single #
+loop $-1 -1 $-1 $-1 $104 $45 #
+plane-surface $-1 -1 $-1 0 5 0 0 -1 0 0 0 -1 forward_v I I I I #
+coedge $-1 -1 $-1 $154 $102 $105 $155 forward $46 $-1 #
+coedge $-1 -1 $-1 $109 $48 $49 $95 reversed $28 $-1 #
+coedge $-1 -1 $-1 $102 $154 $48 $93 reversed $46 $-1 #
+edge $156 -1 $-1 $111 -5 $157 5 $92 $158 forward @7 unknown #
+coedge $-1 -1 $-1 $50 $49 $154 $159 forward $18 $-1 #
+edge $160 -1 $-1 $100 -5 $157 5 $91 $161 forward @7 unknown #
+coedge $-1 -1 $-1 $105 $104 $50 $97 reversed $88 $-1 #
+edge $162 -1 $-1 $163 -5 $99 5 $96 $164 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $52 1 5 21 0 #
+vertex $165 -1 $-1 $52 0 $166 #
+vertex $167 -1 $-1 $113 1 $168 #
+straight-curve $-1 -1 $-1 5 0 -5 0 -1 0 I I #
+coedge $-1 -1 $-1 $90 $92 $53 $103 reversed $46 $-1 #
+edge $169 -1 $-1 $107 -5 $111 5 $102 $170 forward @7 unknown #
+coedge $-1 -1 $-1 $96 $54 $59 $114 forward $88 $-1 #
+coedge $-1 -1 $-1 $54 $96 $90 $155 reversed $88 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $55 1 5 16 0 #
+vertex $171 -1 $-1 $55 1 $172 #
+straight-curve $-1 -1 $-1 0 5 5 -1 0 0 I I #
+coedge $-1 -1 $-1 $56 $91 $58 $113 reversed $28 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $57 1 5 5 0 #
+vertex $173 -1 $-1 $103 1 $174 #
+straight-curve $-1 -1 $-1 0 -5 5 1 0 0 I I #
+edge $175 -1 $-1 $62 -5 $100 5 $58 $176 forward @7 unknown #
+edge $177 -1 $-1 $63 -5 $99 5 $59 $178 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $62 1 5 25 0 #
+point $-1 -1 $-1 5 -5 5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $63 1 5 26 0 #
+point $-1 -1 $-1 5 5 5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $66 1 6 12 0 #
+face $179 -1 $-1 $-1 $81 $5 $-1 $180 forward single #
+loop $-1 -1 $-1 $-1 $142 $66 #
+plane-surface $-1 -1 $-1 0 3 0 0 -1 0 0 0 -1 forward_v I I I I #
+coedge $-1 -1 $-1 $135 $181 $141 $182 reversed $67 $-1 #
+coedge $-1 -1 $-1 $69 $137 $71 $130 forward $37 $-1 #
+coedge $-1 -1 $-1 $181 $135 $69 $126 forward $67 $-1 #
+edge $183 -1 $-1 $139 -3 $184 3 $125 $185 forward @7 unknown #
+coedge $-1 -1 $-1 $71 $70 $181 $186 reversed $23 $-1 #
+coedge $-1 -1 $-1 $142 $141 $70 $129 forward $121 $-1 #
+edge $187 -1 $-1 $188 -3 $132 3 $128 $189 forward @7 unknown #
+edge $190 -1 $-1 $133 -3 $184 3 $124 $191 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $73 1 6 21 0 #
+vertex $192 -1 $-1 $73 0 $193 #
+vertex $194 -1 $-1 $147 1 $195 #
+straight-curve $-1 -1 $-1 3 0 -3 0 -1 0 I I #
+coedge $-1 -1 $-1 $125 $123 $74 $136 forward $67 $-1 #
+edge $196 -1 $-1 $144 -3 $139 3 $135 $197 forward @7 unknown #
+coedge $-1 -1 $-1 $124 $75 $80 $147 forward $37 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $76 1 6 5 0 #
+vertex $198 -1 $-1 $136 1 $199 #
+straight-curve $-1 -1 $-1 0 -3 3 1 0 0 I I #
+coedge $-1 -1 $-1 $128 $77 $123 $182 forward $121 $-1 #
+coedge $-1 -1 $-1 $77 $128 $79 $146 reversed $121 $-1 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $78 1 6 16 0 #
+vertex $200 -1 $-1 $78 1 $201 #
+straight-curve $-1 -1 $-1 0 3 3 -1 0 0 I I #
+edge $202 -1 $-1 $84 -3 $132 3 $79 $203 forward @7 unknown #
+edge $204 -1 $-1 $83 -3 $133 3 $80 $205 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $83 1 6 25 0 #
+point $-1 -1 $-1 3 -3 3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $84 1 6 26 0 #
+point $-1 -1 $-1 3 3 3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $87 1 5 18 0 #
+plane-surface $-1 -1 $-1 5 0 0 -1 0 0 0 -0 1 forward_v I I I I #
+coedge $-1 -1 $-1 $92 $90 $94 $159 reversed $46 $-1 #
+edge $206 -1 $-1 $107 -5 $163 5 $105 $207 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $93 1 5 9 0 #
+vertex $208 -1 $-1 $159 0 $209 #
+straight-curve $-1 -1 $-1 -5 -5 0 0 0 -1 I I #
+edge $210 -1 $-1 $157 -5 $163 5 $154 $211 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $95 1 5 4 0 #
+straight-curve $-1 -1 $-1 0 -5 -5 -1 0 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $97 1 5 13 0 #
+vertex $212 -1 $-1 $97 0 $213 #
+straight-curve $-1 -1 $-1 0 5 -5 1 0 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $99 1 5 22 0 #
+point $-1 -1 $-1 5 5 -5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $100 1 5 20 0 #
+point $-1 -1 $-1 5 -5 -5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $103 1 5 10 0 #
+straight-curve $-1 -1 $-1 -5 0 5 0 -1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $107 1 5 17 0 #
+point $-1 -1 $-1 -5 5 5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $111 1 5 11 0 #
+point $-1 -1 $-1 -5 -5 5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $113 1 5 19 0 #
+straight-curve $-1 -1 $-1 5 -5 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $114 1 5 23 0 #
+straight-curve $-1 -1 $-1 5 5 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $120 1 6 18 0 #
+plane-surface $-1 -1 $-1 3 0 0 -1 0 0 0 -0 1 forward_v I I I I #
+coedge $-1 -1 $-1 $123 $125 $127 $186 forward $67 $-1 #
+edge $214 -1 $-1 $144 -3 $188 3 $141 $215 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $126 1 6 9 0 #
+vertex $216 -1 $-1 $186 0 $217 #
+straight-curve $-1 -1 $-1 -3 -3 0 0 0 -1 I I #
+edge $218 -1 $-1 $184 -3 $188 3 $181 $219 forward @7 unknown #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $129 1 6 13 0 #
+vertex $220 -1 $-1 $129 0 $221 #
+straight-curve $-1 -1 $-1 0 3 -3 1 0 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $130 1 6 4 0 #
+straight-curve $-1 -1 $-1 0 -3 -3 -1 0 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $132 1 6 22 0 #
+point $-1 -1 $-1 3 3 -3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $133 1 6 20 0 #
+point $-1 -1 $-1 3 -3 -3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $136 1 6 10 0 #
+straight-curve $-1 -1 $-1 -3 0 3 0 -1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $139 1 6 11 0 #
+point $-1 -1 $-1 -3 -3 3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $144 1 6 17 0 #
+point $-1 -1 $-1 -3 3 3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $146 1 6 23 0 #
+straight-curve $-1 -1 $-1 3 3 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $147 1 6 19 0 #
+straight-curve $-1 -1 $-1 3 -3 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $155 1 5 15 0 #
+straight-curve $-1 -1 $-1 -5 5 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $157 1 5 8 0 #
+point $-1 -1 $-1 -5 -5 -5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $159 1 5 7 0 #
+straight-curve $-1 -1 $-1 -5 0 -5 0 1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $163 1 5 14 0 #
+point $-1 -1 $-1 -5 5 -5 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $182 1 6 15 0 #
+straight-curve $-1 -1 $-1 -3 3 0 0 0 -1 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $184 1 6 8 0 #
+point $-1 -1 $-1 -3 -3 -3 #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $186 1 6 7 0 #
+straight-curve $-1 -1 $-1 -3 0 -3 0 1 0 I I #
+persubent-acadSolidHistory-attrib $-1 -1 $-1 $-1 $188 1 6 14 0 #
+point $-1 -1 $-1 -3 3 -3 #

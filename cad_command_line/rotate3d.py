@@ -15,7 +15,7 @@ from .drawing import coordinates, number
 from .editing import get_objects, transaction
 from .input_tools import ortho_mode
 from .move_preview import MovePreview, parent_placement
-from .navigation import VIEWER
+from .navigation import VIEWER, primary_pointer_event
 from .regions import shape_of
 from .selection_filter import selected_objects
 
@@ -363,7 +363,15 @@ class RotateGizmo(QtWidgets.QWidget):
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
         kind = event.type()
-        if kind not in (types.MouseMove, types.MouseButtonPress, types.MouseButtonRelease) or not self.pointer.active():
+        if kind in (types.UngrabMouse, types.Hide):
+            self.press = self.pending_axis = None
+            return False
+        if kind not in (types.MouseMove, types.MouseButtonPress, types.MouseButtonRelease):
+            return False
+        if not primary_pointer_event(event):
+            self.press = self.pending_axis = None
+            return False
+        if not self.pointer.active():
             return False
         self.refresh()
         pos = event.position()
@@ -378,8 +386,6 @@ class RotateGizmo(QtWidgets.QWidget):
                     self.pointer.point(self.screen(pos))
                 self.update_state()
             return self.press is not None
-        if event.button() != QtCore.Qt.MouseButton.LeftButton:
-            return False
         try:
             if kind == types.MouseButtonPress:
                 self.mouse_down(pos)

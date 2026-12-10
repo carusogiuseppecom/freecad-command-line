@@ -1,24 +1,32 @@
 from pathlib import Path
-import shutil
 from tempfile import TemporaryDirectory
+from threading import Event
 
-import FreeCAD as App
 from PySide import QtCore
 
+from . import dwg_reader
 
-BUNDLED_CONVERTER = Path(__file__).resolve().parents[1] / "vendor" / "libredwg" / "dwg2dxf.exe"
 
+class PrepareDrawing(QtCore.QThread):
+    """Keep external conversion and scanning off the GUI thread."""
 
-def find_converter():
-    import importDWG
+    progress = QtCore.Signal(str)
 
-    configured = importDWG.get_libredwg_converter("dwg2dxf")
-    if configured:
-        return Path(configured)
-    if BUNDLED_CONVERTER.is_file():
-        return BUNDLED_CONVERTER
-    raise ValueError("Convertitore assente. Ripristina la cartella vendor/libredwg dell'add-on "
-                     "o configura dwg2dxf nelle preferenze DWG di FreeCAD.")
+    def __init__(self, source, converter, folder, parent):
+        super().__init__(parent)
+        self.source = source
+        self.converter = converter
+        self.folder = folder
+        self.cancelled = Event()
+        self.result = None
+        self.error = None
+
+    def run(self):
+        try:
+            self.result = dwg_reader.prepare_drawing(self.source, self.folder, self.converter,
+                                                     self.cancelled, self.progress.emit)
+        except Exception as error:
+            self.error = error
 
 
 class DwgImport(QtCore.QObject):
@@ -27,89 +35,68 @@ class DwgImport(QtCore.QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.source = None
+        self.worker = None
         self.temporary = None
-        self.cancelled = False
         self.keep_grid = False
-        self.process = QtCore.QProcess(self)
-        self.process.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
-        self.process.finished.connect(self.finished)
-        self.process.errorOccurred.connect(self.process_error)
+        QtCore.QCoreApplication.instance().aboutToQuit.connect(self.shutdown)
 
     @property
     def busy(self):
-        return self.temporary is not None
+        return self.worker is not None
 
     def open(self, filename):
         if self.busy:
             return
         try:
-            source = Path(filename).expanduser().resolve(strict=True)
-            if source.suffix.lower() != ".dwg" or not source.is_file():
-                raise ValueError("Seleziona un file con estensione .dwg.")
-            converter = find_converter()
-            self.temporary = TemporaryDirectory(prefix="freecad-dwg-")
-            folder = Path(self.temporary.name)
-            working_copy = folder / "input.dwg"
-            shutil.copyfile(source, working_copy)
+            source, converter = dwg_reader.source_and_converter(filename)
+            self.temporary = TemporaryDirectory(prefix="freecad-drawing-")
         except (OSError, ValueError, RuntimeError) as error:
-            self.cleanup()
-            self.message.emit(f"Impossibile aprire il DWG. {error}")
+            self.message.emit(f"Impossibile aprire il disegno. {error}")
             return
 
-        self.source = source
-        self.cancelled = False
         from .grid import grid_control
 
         _, grid = grid_control.active_grid()
         self.keep_grid = bool(grid and grid.Visible)
-        self.process.setWorkingDirectory(str(folder))
-        self.message.emit(f"Conversione DWG in corso · {source.name}")
-        self.process.start(str(converter), [working_copy.name, "-o", "output.dxf"])
+        self.worker = PrepareDrawing(source, converter, Path(self.temporary.name), self)
+        self.worker.progress.connect(self.message)
+        self.worker.finished.connect(self.finished)
+        self.message.emit(f"Apertura in corso · {source.name}")
+        self.worker.start()
 
     def cancel(self):
-        if self.process.state() != QtCore.QProcess.ProcessState.NotRunning:
-            self.cancelled = True
-            self.process.kill()
+        if self.worker:
+            self.worker.cancelled.set()
 
-    def process_error(self, error):
-        if error == QtCore.QProcess.ProcessError.FailedToStart and self.busy:
-            self.message.emit(f"Impossibile avviare LibreDWG. {self.process.errorString()}")
-            self.cleanup()
+    def shutdown(self):
+        if self.worker:
+            self.cancel()
+            self.worker.wait()
 
-    def finished(self, exit_code, exit_status):
-        if not self.busy:
-            return
-        diagnostics = bytes(self.process.readAllStandardOutput()).decode(errors="replace").strip()
-        output = Path(self.temporary.name) / "output.dxf"
+    def finished(self):
+        worker = self.worker
         try:
-            if self.cancelled:
-                self.message.emit("Conversione annullata.")
+            if worker.cancelled.is_set() or isinstance(worker.error, InterruptedError):
+                self.message.emit("Importazione annullata.")
                 return
-            if (exit_status != QtCore.QProcess.ExitStatus.NormalExit or exit_code != 0
-                    or not output.is_file() or output.stat().st_size == 0):
-                if diagnostics:
-                    App.Console.PrintWarning(diagnostics + "\n")
-                raise RuntimeError(f"LibreDWG non ha prodotto un DXF utilizzabile (codice {exit_code}).")
-
-            import importDXF
-
-            document = importDXF.open(str(output))
+            if worker.error is not None:
+                raise worker.error
+            drawing, has_bodies = worker.result
+            document, count = dwg_reader.finish_drawing(worker.source, drawing, has_bodies)
             if document is None:
-                raise RuntimeError("FreeCAD non ha aperto il DXF. Controlla la Vista rapporto se non hai annullato l'importazione.")
-            document.Label = self.source.stem
-            if not document.Objects:
-                self.message.emit(f"{self.source.name} aperto. Il DXF non contiene entità importabili.")
-            else:
-                self.message.emit(f"{self.source.name} aperto in FreeCAD.")
+                self.message.emit("Importazione annullata.")
+                return
+            message = f"{worker.source.name} aperto in FreeCAD."
+            if count:
+                message += f" Corpi 3D importati: {count}."
+            elif not document.Objects:
+                message += " Il disegno non contiene entità importabili."
+            self.message.emit(message)
             self.opened.emit()
-        except (OSError, RuntimeError, ValueError) as error:
-            self.message.emit(f"Impossibile aprire il DWG. {error}")
+        except Exception as error:
+            self.message.emit(f"Impossibile aprire il disegno. {error}")
         finally:
-            self.cleanup()
-
-    def cleanup(self):
-        temporary, self.temporary = self.temporary, None
-        self.source = None
-        if temporary is not None:
-            temporary.cleanup()
+            worker.deleteLater()
+            self.worker = None
+            self.temporary.cleanup()
+            self.temporary = None

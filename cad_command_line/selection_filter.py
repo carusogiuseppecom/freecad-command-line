@@ -1,17 +1,26 @@
-import re
-
 import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 from PySide import QtCore, QtWidgets
 
+from . import groups
+from .group_mode import group_mode
 from .move_preview import parent_placement
+from .navigation import primary_pointer_event
+
+
+# Group expansion applies only where the command accepts a set of objects.
+_GROUP_STAGES = {"MOVE", "3DROTATE", "MIRROR", "MIRROR3D", "UNION", "TRIM",
+                 "subtract_tools", "explode", "region", "volume"}
+_OBJECT_STAGES = _GROUP_STAGES | {"group", "ungroup", "edit", "extrude", "scale", "subtract_base",
+                                  "slice", "slice_region", "slice_solid"}
+_BACKGROUND = object()
 
 
 def selection_owner(root, path, whole_bodies=False):
     chain = root.getSubObjectList(path) if path else [root]
     if not chain:
-        raise ValueError("Il percorso della selezione non è più disponibile.")
+        raise ValueError("Il percorso della selezione non Ã¨ piÃ¹ disponibile.")
     for obj in chain:
         if obj.isDerivedFrom("App::Link"):
             return obj
@@ -23,6 +32,27 @@ def selection_owner(root, path, whole_bodies=False):
     return obj
 
 
+def _accessible(obj):
+    while obj is not None:
+        if not obj.Visibility or not getattr(obj.ViewObject, "Selectable", True):
+            return False
+        obj = obj.getParentGeoFeatureGroup()
+    return True
+
+
+def _group_members(obj):
+    records = groups.groups_for(obj)
+    if not records:
+        return None
+    return [member for member in groups.expand(records) if _accessible(member)]
+
+
+def group_pick_members(obj):
+    """Members acquired by an object pick, including actual Link instances."""
+    members = _group_members(obj) if group_mode.enabled else None
+    return [obj] if members is None else members
+
+
 class AltClickSelection(QtCore.QObject):
     """Toggle 3D picks through FreeCAD's selection API and tree rows through Qt."""
 
@@ -32,11 +62,52 @@ class AltClickSelection(QtCore.QObject):
         self.pressed = None
         self.view = None
         self.start = None
+        self.group_click = None
+        self.consume = False
+        self.dragged = False
+        self.revision = 0
+        self.pick_points = {}
+        Gui.Selection.addObserver(self, 0)
+        group_mode.changed.connect(self.invalidate)
+        panel.selection_filter.changed.connect(self.invalidate)
         QtWidgets.QApplication.instance().installEventFilter(self)
+
+    def invalidate(self, *_):
+        self.revision += 1
+        self.pressed = self.view = self.group_click = None
+        self.pick_points.clear()
+
+    def clearSelection(self, *_):
+        self.pick_points.clear()
+
+    setSelection = clearSelection
+
+    def removeSelection(self, document, name, path, *_):
+        if self.pick_points:
+            doc = App.listDocuments().get(document)
+            root = doc.getObject(name) if doc else None
+            if root is not None:
+                try:
+                    self.pick_points.pop(selection_owner(root, path, True), None)
+                except (ValueError, ReferenceError, RuntimeError):
+                    self.pick_points.clear()
+
+    addSelection = removeSelection
+
+    def point_for(self, obj):
+        """Recover the world hit when FreeCAD drops PickedPoints for a whole object."""
+        cached = self.pick_points.get(obj)
+        document = Gui.activeDocument()
+        if cached and document and obj.Document == App.ActiveDocument and cached[0] == document.activeView():
+            return App.Vector(*cached[1])
+        return None
 
     def close(self):
         QtWidgets.QApplication.instance().removeEventFilter(self)
-        self.pressed = self.view = None
+        Gui.Selection.removeObserver(self)
+        group_mode.changed.disconnect(self.invalidate)
+        self.panel.selection_filter.changed.disconnect(self.invalidate)
+        self.invalidate()
         self.deleteLater()
 
     def toggle_pick(self, view, widget, position):
@@ -45,18 +116,23 @@ class AltClickSelection(QtCore.QObject):
             return
         ratio = widget.devicePixelRatioF()
         screen = round(position.x() * ratio), view.getSize()[1] - 1 - round(position.y() * ratio)
-        hit = view.getObjectInfo(screen) or {}
-        if not hit.get("Object"):
-            return
         doc = App.ActiveDocument
-        root = hit.get("ParentObject") or doc.getObject(hit["Object"])
-        path = hit.get("SubName") or hit.get("Component", "")
         gate = self.panel.selection_filter
-        if (root is None or not getattr(root.ViewObject, "Selectable", True) or
-                (gate.currentData() and not gate.allow(doc, root, path))):
+        # A native topology gate looks past an ineligible hit. Alt+click must
+        # do the same, e.g. for an edge seen through a front face in X-ray.
+        hits = view.getObjectsInfo(screen) if gate.currentData() else (view.getObjectInfo(screen),)
+        for hit in hits or ():
+            if not hit or not hit.get("Object"):
+                continue
+            root = hit.get("ParentObject") or doc.getObject(hit["Object"])
+            path = hit.get("SubName") or hit.get("Component", "")
+            if (root is not None and _accessible(selection_owner(root, path))
+                    and gate.allow(doc, root, path)):
+                break
+        else:
             return
         stage = self.panel.selection
-        whole = not gate.currentData() and (stage is None or stage.mode == "MOVE")
+        whole = not gate.currentData() and (stage is None or stage.mode in ("MOVE", "group", "ungroup"))
         owner = selection_owner(root, path, True) if whole else None
         matches = []
         for item in Gui.Selection.getSelectionEx(doc.Name, 0):
@@ -68,7 +144,10 @@ class AltClickSelection(QtCore.QObject):
             for obj, sub in matches:
                 Gui.Selection.removeSelection(obj, sub)
             return
-        Gui.Selection.addSelection(doc.Name, root.Name, path, hit["x"], hit["y"], hit["z"])
+        if whole:
+            Gui.Selection.addSelection(doc.Name, owner.Name, "", hit["x"], hit["y"], hit["z"])
+        else:
+            Gui.Selection.addSelection(doc.Name, root.Name, path, hit["x"], hit["y"], hit["z"])
 
     @staticmethod
     def toggle_row(tree, position):
@@ -80,16 +159,149 @@ class AltClickSelection(QtCore.QObject):
         selection.setCurrentIndex(index, flags.NoUpdate)
         selection.select(index, flags.Toggle | flags.Rows)
 
+    def object_stage(self):
+        if self.panel.selection_filter.currentData():
+            return False
+        stage = self.panel.selection
+        return stage is None or stage.mode in _OBJECT_STAGES
+
+    def idle_selection(self):
+        return (self.panel.selection is None and self.panel.point_command is None and not self.panel.fillet
+                and not self.panel.measure_menu and not self.panel.dwg.busy)
+
+    def expand_groups(self):
+        stage = self.panel.selection
+        return group_mode.enabled and (stage is None or stage.mode in _GROUP_STAGES)
+
+    @staticmethod
+    def on_cartesian_arrow(view, event):
+        tool = getattr(Gui.activeWorkbench(), "cartesian", None)
+        if tool is None or tool.view != view or tool.gizmo is None or not tool.idle():
+            return False
+        tool.refresh()
+        gizmo = tool.gizmo
+        return gizmo.isVisible() and gizmo.pick(gizmo.mapFromGlobal(event.globalPosition().toPoint())) is not None
+
+    def record_object_click(self, doc, view, widget, position, additive):
+        stage = self.panel.selection
+        idle_click = view is not None and not additive and self.idle_selection()
+        objects = self.object_stage()
+        if not objects and not idle_click:
+            return None
+        if view is not None and not additive and stage is not None and stage.mode == "MOVE":
+            return None
+        owner = None
+        point = None
+        if view is not None:
+            ratio = widget.devicePixelRatioF()
+            xy = round(position.x() * ratio), view.getSize()[1] - 1 - round(position.y() * ratio)
+            hit = view.getObjectInfo(xy) or {}
+            if not hit.get("Object") and not hit.get("ParentObject"):
+                return _BACKGROUND if idle_click else None
+            if not objects:
+                return None  # The native topology gate handles this model hit.
+            root = hit.get("ParentObject") or (doc.getObject(hit["Object"]) if hit.get("Object") else None)
+            if root is None:
+                return None
+            owner = selection_owner(root, hit.get("SubName") or hit.get("Component", ""), True)
+            if not _accessible(owner):
+                return None
+            point = (hit["x"], hit["y"], hit["z"])
+        else:
+            if not self.expand_groups():
+                return None
+            tree = widget.parentWidget()
+            index = tree.indexAt(position.toPoint())
+            if not index.isValid() or not (index.flags() & QtCore.Qt.ItemFlag.ItemIsSelectable):
+                return None
+            if position.x() < tree.visualRect(index).left():
+                return None  # The tree's disclosure arrow expands or collapses a branch.
+        before = set(selected_objects(doc, whole_bodies=True)) if additive or view is None else set()
+        return doc, stage, self.revision, owner, additive, before, point
+
+    def finish_background_click(self, view):
+        document = Gui.activeDocument()
+        if not self.idle_selection() or document is None or document.activeView() != view:
+            return
+        # Older deferred object picks must not restore a just-cleared selection.
+        self.revision += 1
+        revision = self.revision
+        doc = App.ActiveDocument
+        if doc is None or not Gui.Selection.hasSelection(doc.Name):
+            return
+
+        def release(info):
+            if (info["Button"] == "BUTTON1" and info["State"] == "UP" and revision == self.revision
+                    and App.ActiveDocument == doc and Gui.activeDocument().activeView() == view):
+                hit = view.getObjectInfo(info["Position"]) or {}
+                if not hit.get("Object") and not hit.get("ParentObject"):
+                    Gui.Selection.clearSelection(doc.Name)
+
+        # The navigation cube handles its clicks before they reach Coin. Only
+        # an actual release in the model scene is eligible to clear selection.
+        handle = view.addEventCallback("SoMouseButtonEvent", release)
+
+        def detach():
+            try:
+                view.removeEventCallback("SoMouseButtonEvent", handle)
+            except (ReferenceError, RuntimeError):
+                pass  # The view closed before the next Qt event loop.
+
+        QtCore.QTimer.singleShot(0, detach)
+
+    def finish_object_click(self, click):
+        doc, stage, revision, owner, additive, before, point = click
+        if (revision != self.revision or App.ActiveDocument != doc or self.panel.point_command is not None
+                or self.panel.selection is not stage or not self.object_stage()):
+            return
+        if owner is None:
+            # Use FreeCAD's selection resolution for tree rows. Labels can be
+            # duplicated and multiple rows can refer to an instance or source.
+            after = set(selected_objects(doc, whole_bodies=True))
+            changed = before ^ after if additive else after
+            if len(changed) != 1:
+                return
+            owner = changed.pop()
+            members = _group_members(owner)
+            if members is None:
+                return
+        else:
+            members = group_pick_members(owner) if self.expand_groups() else [owner]
+            Gui.Selection.clearPreselection()
+        if additive:
+            remove = set(members) | {owner}
+            # A native Ctrl pick can leave both the old whole-object entry and
+            # a new edge entry. The aggregated SelectionEx only lists the edge.
+            for obj in remove:
+                Gui.Selection.removeSelection(obj)
+            for item in Gui.Selection.getSelectionEx(doc.Name, 0):
+                for sub in item.SubElementNames or ("",):
+                    if selection_owner(item.Object, sub, True) in remove:
+                        Gui.Selection.removeSelection(item.Object, sub)
+            if set(members).issubset(before):
+                return
+        else:
+            Gui.Selection.clearSelection()
+        for obj in members:
+            if obj == owner and point is not None:
+                Gui.Selection.addSelection(doc.Name, obj.Name, "", *point)
+                self.pick_points[obj] = (Gui.activeDocument().activeView(), point)
+            else:
+                Gui.Selection.addSelection(obj)
+
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
         kind = event.type()
         if kind == types.ApplicationDeactivate:
-            self.pressed = self.view = None
+            self.invalidate()
         if kind in (types.ShortcutOverride, types.KeyPress):
             stage = self.panel.selection
-            if (stage is not None and stage.mode == "MOVE" and
+            if (stage is not None and stage.mode in ("MOVE", "group", "ungroup") and
                     event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter) and
-                    not event.modifiers() and watched.inherits("Gui::TreeWidget")):
+                    not event.modifiers() and isinstance(watched, QtWidgets.QWidget)):
+                tree = watched if watched.inherits("Gui::TreeWidget") else watched.parentWidget()
+                if tree is None or not tree.inherits("Gui::TreeWidget") or watched not in (tree, tree.viewport()):
+                    return False
                 event.accept()
                 if kind == types.KeyPress:
                     self.panel.confirm_selection()
@@ -97,28 +309,57 @@ class AltClickSelection(QtCore.QObject):
             return False
         left = QtCore.Qt.MouseButton.LeftButton
         if kind == types.MouseMove:
-            return self.pressed is watched and bool(event.buttons() & left)
-        if kind not in (types.MouseButtonPress, types.MouseButtonRelease, types.MouseButtonDblClick) or event.button() != left:
+            if self.pressed is watched and event.buttons() & left:
+                if event.buttons() != left:
+                    self.pressed = self.view = self.group_click = None
+                    return False
+                if (event.position() - self.start).manhattanLength() > QtWidgets.QApplication.startDragDistance():
+                    self.dragged = True
+            return self.consume and self.pressed is watched and bool(event.buttons() & left)
+        if kind not in (types.MouseButtonPress, types.MouseButtonRelease, types.MouseButtonDblClick):
             return False
+        if event.button() != left or not primary_pointer_event(event):
+            self.pressed = self.view = self.group_click = None
+            return False  # Native CAD navigation also uses left+middle/right chords.
         if kind == types.MouseButtonRelease:
             if self.pressed is not watched:
                 return False
-            view = self.view
-            self.pressed = self.view = None
-            if (event.position() - self.start).manhattanLength() > QtWidgets.QApplication.startDragDistance():
-                return True
-            if view is None:
+            view, click, consume = self.view, self.group_click, self.consume
+            self.pressed = self.view = self.group_click = None
+            if self.dragged or (event.position() - self.start).manhattanLength() > QtWidgets.QApplication.startDragDistance():
+                return consume
+            if click is _BACKGROUND:
+                if not event.modifiers():
+                    self.finish_background_click(view)
+                return False
+            if consume and view is None:
                 self.toggle_row(watched.parentWidget(), event.position())
-            else:
+            elif consume and click is None:
                 self.toggle_pick(view, watched, event.position())
-            return True
-        self.pressed = self.view = None
-        if (event.modifiers() != QtCore.Qt.KeyboardModifier.AltModifier or
+            if click is not None:
+                if view is None or not consume:
+                    # Preserve native drag and double-click handling. Normalize an
+                    # ordinary click after the view/tree has processed its release.
+                    QtCore.QTimer.singleShot(0, lambda: self.finish_object_click(click))
+                else:
+                    self.finish_object_click(click)
+            return consume
+        # Qt can propagate one press from the GL canvas up through the viewer
+        # and MDI window. Keep tracking the widget that will receive the release.
+        if (self.pressed is not None and isinstance(watched, QtWidgets.QWidget)
+                and watched.isAncestorOf(self.pressed)):
+            return False
+        self.pressed = self.view = self.group_click = None
+        modifiers = QtCore.Qt.KeyboardModifier
+        mod = event.modifiers()
+        alt = mod == modifiers.AltModifier
+        if ((not alt and (kind == types.MouseButtonDblClick
+                          or mod not in (modifiers.NoModifier, modifiers.ControlModifier))) or
                 self.panel.point_command is not None or not isinstance(watched, QtWidgets.QWidget) or
                 QtWidgets.QApplication.activeModalWidget() or QtWidgets.QApplication.activePopupWidget()):
             return False
         document = Gui.activeDocument()
-        if document is None or document.getInEdit():
+        if document is None or document.getInEdit() or Gui.Control.activeDialog():
             return False
         parent = watched.parentWidget()
         view = document.activeView()
@@ -127,9 +368,20 @@ class AltClickSelection(QtCore.QObject):
             self.view = view
         elif parent is None or not parent.inherits("Gui::TreeWidget") or watched != parent.viewport():
             return False
+        self.group_click = self.record_object_click(App.ActiveDocument, self.view, watched, event.position(), bool(mod))
+        if not alt and self.group_click is None:
+            self.view = None
+            return False
+        # A plain click on the translation gizmo must reach its own canvas
+        # filter. Other grouped geometry gets one complete, atomic click.
+        if self.view is not None and not mod and self.on_cartesian_arrow(self.view, event):
+            self.view = self.group_click = None
+            return False
+        self.consume = alt or (self.view is not None and self.panel.selection is not None)
         self.pressed = watched
         self.start = event.position()
-        return True
+        self.dragged = False
+        return self.consume
 
 
 def world_element(root, path):
@@ -159,30 +411,3 @@ def selected_objects(document, *, whole_bodies=False):
             if obj not in objects:
                 objects.append(obj)
     return objects
-
-
-class SubselectionFilter(QtWidgets.QComboBox):
-    """Use FreeCAD's native picking gate for the selected topology type."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.addItem("Tutto", "")
-        self.addItem("Vertici", "Vertex")
-        self.addItem("Spigoli", "Edge")
-        self.addItem("Facce", "Face")
-        self.setAccessibleName("Filtro di selezione")
-        self.setToolTip("Scegli quali elementi puoi selezionare nella vista 3D")
-        self.gated = False
-        self.currentIndexChanged.connect(self.apply_filter)
-
-    def allow(self, document, obj, sub):
-        element = (sub or "").split(".")[-1]
-        return bool(re.fullmatch(self.currentData() + r"[1-9][0-9]*", element))
-
-    def apply_filter(self, index):
-        if self.gated:
-            Gui.Selection.removeSelectionGate()
-            self.gated = False
-        if self.itemData(index):
-            Gui.Selection.addSelectionGate(self)
-            self.gated = True

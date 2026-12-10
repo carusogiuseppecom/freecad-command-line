@@ -44,13 +44,10 @@ def grid_materials(grid):
         yield material
 
 
-def viewport_bounds(view):
+def viewport_bounds(view, node, size):
     """Bounds of the intersection of the visible camera frustum with world XY."""
-    width, height = view.getSize()
-    if min(width, height) < 2:
-        return None
-    node = view.getCameraNode()
-    if node is None:
+    width, height = size
+    if node is None or min(width, height) < 2:
         return None
     forward = view.getViewDirection()
     eye = App.Vector(*node.position.getValue().getValue())
@@ -86,6 +83,7 @@ class ViewGrid:
     def __init__(self, view, grid):
         self.view, self.grid = view, grid
         self.extent = None
+        self.view_state = None
         self.node = coin.SoSeparator()
         group = coin.SoType.fromName("SoSkipBoundingGroup").createInstance()
         self.node.addChild(group)
@@ -124,7 +122,14 @@ class ViewGrid:
     def update(self):
         if not self.grid.Visible:
             return
-        bounds = viewport_bounds(self.view)
+        node = self.view.getCameraNode()
+        size = tuple(self.view.getSize())
+        # Coin changes the node ID when camera fields (including clipping) change.
+        state = (node.getNodeId() if node is not None else None, size, self.grid.space, self.grid.mainlines)
+        if self.view_state == state:
+            return
+        bounds = viewport_bounds(self.view, node, size)
+        self.view_state = state
         extent = None
         if bounds is not None and self.grid.space > 0:
             xmin, xmax, ymin, ymax, width, height = bounds

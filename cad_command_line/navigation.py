@@ -7,7 +7,14 @@ from .regions import shape_of
 
 
 VIEWER = "Gui::View3DInventorViewer"
+NAVIGATION_BUTTONS = QtCore.Qt.MouseButton.MiddleButton | QtCore.Qt.MouseButton.RightButton
 DEGREES_PER_PIXEL = 0.35
+
+
+def primary_pointer_event(event):
+    """A mouse event for hover or left picking, including the release's changed button."""
+    buttons = event.button() | event.buttons()
+    return buttons in (QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.LeftButton)
 
 
 class WorkbenchOrbit(QtCore.QObject):
@@ -30,32 +37,43 @@ class WorkbenchOrbit(QtCore.QObject):
         middle = QtCore.Qt.MouseButton.MiddleButton
         shift = QtCore.Qt.KeyboardModifier.ShiftModifier
         types = QtCore.QEvent.Type
+        if kind in (types.ApplicationDeactivate, types.WindowDeactivate, types.UngrabMouse):
+            self.drag = None
+            return False
+        if kind not in (types.MouseButtonPress, types.MouseButtonDblClick, types.MouseMove, types.MouseButtonRelease):
+            return False
+        # QApplication sees each platform mouse event at the QWindow level
+        # before Qt forwards it to the widget and manages its implicit grab.
+        if not isinstance(watched, QtWidgets.QWidget):
+            return False
+        # A fresh middle press starts an independent gesture, even if a popup
+        # or a window switch prevented delivery of the previous release.
+        if kind in (types.MouseButtonPress, types.MouseButtonDblClick) and event.button() == middle:
+            self.drag = None
         if self.drag is not None:
-            if kind in (types.ApplicationDeactivate, types.WindowDeactivate, types.UngrabMouse):
+            owner = self.drag[3]
+            if kind == types.MouseButtonRelease and event.button() == middle:
                 self.drag = None
-            elif kind == types.MouseButtonRelease and event.button() == middle:
-                self.drag = None
-                return True
-            elif kind == types.MouseMove:
+                return watched == owner
+            if kind == types.MouseMove and watched == owner:
                 if not event.buttons() & middle:
                     self.drag = None
-                elif event.modifiers() & shift:
+                else:
+                    # The press belongs to the orbit; native pan needs its own
+                    # middle press. Finish this gesture even if Shift comes up first.
                     self.move(event.globalPosition())
                     return True
-                else:
-                    self.drag = self.drag[:2] + (event.globalPosition(),)
-                    return True
-        if (kind == types.MouseButtonPress and isinstance(watched, QtWidgets.QWidget)
-                and event.button() == middle and event.modifiers() & shift
-                and (watched.inherits(VIEWER) or
-                     (watched.inherits("QOpenGLWidget") and watched.parentWidget() is not None
-                      and watched.parentWidget().inherits(VIEWER)))):
-            view = self.parent().getActiveWindow()
-            if view is not None and hasattr(view, "getCameraOrientation"):
-                pivot = self.pivot(view)
-                self.drag = view, pivot, event.globalPosition()
-                return True
-        return False
+        if (kind not in (types.MouseButtonPress, types.MouseButtonDblClick) or event.button() != middle or
+                event.buttons() != middle or event.modifiers() != shift):
+            return False
+        view = self.parent().getActiveWindow()
+        if not hasattr(view, "graphicsView"):
+            return False
+        viewer = view.graphicsView()
+        if watched != viewer and not (watched.inherits("QOpenGLWidget") and watched.parentWidget() == viewer):
+            return False
+        self.drag = view, self.pivot(view), event.globalPosition(), watched
+        return True
 
     @staticmethod
     def pivot(view):
@@ -86,11 +104,11 @@ class WorkbenchOrbit(QtCore.QObject):
         return position + orientation.multVec(App.Vector(0, 0, -camera_node.focalDistance.getValue()))
 
     def move(self, point):
-        view, pivot, previous = self.drag
+        view, pivot, previous, owner = self.drag
         if self.parent().getActiveWindow() != view:
             self.drag = None
             return
-        self.drag = view, pivot, point
+        self.drag = view, pivot, point, owner
         delta = point - previous
         if delta.isNull():
             return

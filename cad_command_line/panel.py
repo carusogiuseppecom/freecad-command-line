@@ -6,21 +6,25 @@ import Part
 from PySide import QtCore, QtWidgets
 from pivy import coin
 
-from . import editing, fillet_radius, presspull, slicing, xray_draft
+from . import editing, fillet_radius, groups, presspull, slicing, xray_draft
 from .box_dimensions import BoxDimensions
 from .circle import CirclePoints
 from .copyface import CopyFacePoints
 from .drawing import ALIASES, TOLERANCE, Drawing
 from .drawing_cursor import DrawingCursor, circle_preselection
 from .dwg import DwgImport
+from .edit_dialog import EditDialog, show_data_properties
+from .edit_dimensions import fields_for
 from .explode import explode_objects
 from .extrusion_input import ExtrusionPoints
 from .extrusion_preview import ExtrusionPreview
 from .input_tools import DimensionInput, ortho_mode
 from .grid import COMMAND as GRID_COMMAND, grid_control, prepare_plane
+from .group_mode import COMMAND as GROUP_MODE_COMMAND, group_mode
 from .measure import MEASURE_PROMPT, OPTIONS, MeasureView, PointMeasure, measure_shapes, quick_measure
 from .move_preview import MovePreview
 from .move_snaps import MoveSnaps
+from .navigation import NAVIGATION_BUTTONS, primary_pointer_event
 from .perpendicular_input import PerpendicularInput
 from .presspull_input import OutlinePreview, PressPullPoints, point_on_normal
 from .primitives import ALIASES as PRIMITIVE_ALIASES, PrimitivePoints
@@ -28,7 +32,8 @@ from .polysolid import PolySolidPoints
 from .regions import make_regions, shape_of
 from .rotate3d import RotateGizmo, RotatePoints, selection_names
 from .scaling import ScalePoints
-from .selection_filter import SubselectionFilter, selected_objects
+from .selection_filter import group_pick_members, selected_objects, selection_owner
+from .selection_modes import selection_filter
 from .solids import fillet_edges, fillet_selection
 from .view_styles import _model_root, is_xray
 
@@ -39,6 +44,7 @@ SNAP_COMMANDS = [
     "Draft_Snap_Perpendicular",
 ]
 _ICONS = Path(__file__).with_name("icons")
+GROUP_TOOLS = ["CadLine_GROUP", "CadLine_UNGROUP", GROUP_MODE_COMMAND]
 PRIMITIVE_TOOLS = (
     ("BOX", ":/icons/parametric/Part_Box_Parametric.svg"),
     ("CYLINDER", ":/icons/parametric/Part_Cylinder_Parametric.svg"),
@@ -61,7 +67,7 @@ MODELING_TOOLS = {
         ("PRESSPULL", "PartDesign_Pad"),
     ],
     "Modifica geometria": [
-        ("FILLET", "Part_Fillet"), ("TRIM", "Draft_Trimex"), ("UNION", "Part_Fuse"),
+        ("EDIT", "Draft_Edit"), ("FILLET", "Part_Fillet"), ("TRIM", "Draft_Trimex"), ("UNION", "Part_Fuse"),
         ("SUBTRACT", "Part_Cut"), ("SLICE", "Part_SliceApart"),
         ("COPYFACE", "Part_Element_Copy"), ("EXPLODE", "Part_ExplodeCompound"),
         ("MOVE", "Draft_Move"), ("SCALE", "Draft_Scale"), ("MIRROR", "Draft_Mirror"),
@@ -69,9 +75,12 @@ MODELING_TOOLS = {
     ],
 }
 _panel = None
-BASE_PROMPT = "Comando · L, C, REC, RECREG, POLYREG, BOX, CYLINDER, REGION, EXTRUDE, PRESSPULL, FILLET, UNION, SUBTRACT, SLICE, COPYFACE, EXPLODE, TRIM, MIRROR, MOVE, SCALE, 3DROTATE, MEA, DWG"
+BASE_PROMPT = "Comando · L, C, REC, EDIT, RECREG, POLYREG, BOX, CYLINDER, REGION, EXTRUDE, PRESSPULL, FILLET, UNION, SUBTRACT, SLICE, COPYFACE, EXPLODE, TRIM, MIRROR, MOVE, GROUP, UNGROUP, SCALE, 3DROTATE, MEA, DWG, DXF, EXPORTDXF"
 SELECTION_PROMPTS = {
     **editing.SELECTION_PROMPTS,
+    "edit": "EDIT · Clicca l’oggetto da modificare",
+    "group": "GROUP · Seleziona gli oggetti con Alt o Ctrl e premi Invio",
+    "ungroup": "UNGROUP · Seleziona un gruppo o uno dei suoi membri e premi Invio",
     "region": "REGION · Seleziona i contorni (Ctrl per aggiungere), poi premi Invio",
     "extrude": "EXTRUDE · Seleziona le regioni (Ctrl per aggiungere), poi premi Invio",
     "presspull": "PRESSPULL · Clicca una faccia piana",
@@ -125,9 +134,15 @@ def register_commands():
 
     Gui.addCommand("CadLine_Show", Action("Riga di comando", "Draft_Line", show_panel,
                                           shortcut="Ctrl+Shift+Space"))
-    Gui.addCommand("CadLine_OpenDwg", Action("Apri DWG…", "Std_Open", lambda: show_panel().open_dwg()))
+    Gui.addCommand("CadLine_OpenDwg", Action("Apri DWG/DXF 2D + 3D…", "Std_Open", lambda: show_panel().open_dwg()))
+    Gui.addCommand("CadLine_ExportDxf", Action("Esporta DXF modificabile 2D + 3D…", "Std_Export", lambda: show_panel().export_dxf()))
     Gui.addCommand(GRID_COMMAND, grid_control)
     Gui.addCommand("CadLine_Ortho", ortho_mode)
+    Gui.addCommand(GROUP_MODE_COMMAND, group_mode)
+    selection_filter.register()
+    for name in ("GROUP", "UNGROUP"):
+        Gui.addCommand("CadLine_" + name, Action(name, str(_ICONS / (name.lower() + ".svg")),
+                                                lambda cmd=name: run_from_toolbar(cmd)))
     for items in (PRIMITIVE_TOOLS, *MODELING_TOOLS.values()):
         for name, icon in items:
             action = PrimitiveGroup() if name == "Primitives" else Action(
@@ -158,7 +173,6 @@ def show_panel():
 def hide_panel():
     QtWidgets.QApplication.instance().removeEventFilter(ortho_mode)
     if _panel is not None:
-        _panel.selection_filter.setCurrentIndex(0)
         _panel.stop_input()
         _panel.hide()
 
@@ -196,19 +210,26 @@ class ViewportMouse(QtCore.QObject):
     def eventFilter(self, watched, event):
         kind = event.type()
         types = QtCore.QEvent.Type
+        if kind in (types.UngrabMouse, types.Hide):
+            self.press_value = None
+            return False
         if kind == types.KeyPress and isinstance(self.stage, PointerInput) and self.stage.active():
             if self.stage.perpendicular_key(event):
                 return True
-        if kind not in (types.MouseMove, types.MouseButtonPress, types.MouseButtonRelease) or not self.stage.active():
+        if kind not in (types.MouseMove, types.MouseButtonPress, types.MouseButtonRelease):
+            return False
+        if not primary_pointer_event(event):
+            self.press_value = None
+            return False
+        if kind == types.MouseMove and event.buttons():
+            return False
+        if not self.stage.active():
             return False
         pos = event.position()
         ratio = watched.devicePixelRatioF()
         screen = round(pos.x() * ratio), self.stage.view.getSize()[1] - 1 - round(pos.y() * ratio)
         if kind == types.MouseMove:
-            if not event.buttons():
-                self.stage.hover_move(screen)
-            return False
-        if event.button() != QtCore.Qt.MouseButton.LeftButton:
+            self.stage.hover_move(screen)
             return False
         if kind == types.MouseButtonPress:
             if isinstance(self.stage, SelectionInput) and event.modifiers():
@@ -652,8 +673,8 @@ class PointerInput:
 
     def click(self, callback):
         event = callback.getEvent()
-        if (not self.active() or event.getButton() != coin.SoMouseButtonEvent.BUTTON1
-                or event.getState() != coin.SoButtonEvent.DOWN):
+        if (event.getButton() != coin.SoMouseButtonEvent.BUTTON1 or event.getState() != coin.SoButtonEvent.DOWN
+                or QtWidgets.QApplication.mouseButtons() & NAVIGATION_BUTTONS or not self.active()):
             return
         point = self.point(tuple(event.getPosition().getValue()))
         if point is not None:
@@ -665,7 +686,7 @@ class PointerInput:
             QtCore.QTimer.singleShot(0, lambda: self.panel.accept_click(self, point))
 
     def move(self, callback):
-        if self.active():
+        if not (QtWidgets.QApplication.mouseButtons() & NAVIGATION_BUTTONS) and self.active():
             point = self.point(tuple(callback.getEvent().getPosition().getValue()))
             if point is not None:
                 self.show_preview(self.command.preview(point))
@@ -746,7 +767,7 @@ class SelectionInput:
         try:
             if mode == "MOVE":
                 self.move_clicks = ViewportMouse(self)
-            elif mode in ("presspull", "scale"):
+            elif mode in ("presspull", "scale", "edit"):
                 Gui.Selection.addObserver(self)
                 self.watching_selection = True
             self.listen(coin.SoKeyboardEvent, self.key)
@@ -802,12 +823,25 @@ class SelectionInput:
         return ""
 
     def move(self, callback):
-        if self.active():
+        if not (QtWidgets.QApplication.mouseButtons() & NAVIGATION_BUTTONS) and self.active():
             value = self.value_at(callback.getEvent())
             self.panel.entry.setPlaceholderText(value or SELECTION_PROMPTS["quick"])
 
     def hover_move(self, screen):
         self.press_move(screen)
+
+    def move_hit_object(self, hit):
+        if not hit or not hit.get("Object"):
+            return None
+        obj = self.document.getObject(hit["Object"])
+        root = hit.get("ParentObject") or obj
+        if root is None:
+            return None
+        if self.panel.selection_filter.currentData():
+            return obj
+        path = hit.get("SubName") or hit.get("Component", "")
+        owner = selection_owner(root, path, whole_bodies=True)
+        return owner if owner.Document == self.document else None
 
     def press_move(self, screen):
         if is_xray(self.view):
@@ -815,7 +849,7 @@ class SelectionInput:
             return self.xray_grip(screen)
         self.clear_xray()
         hit = self.view.getObjectInfo(screen) or {}
-        obj = self.document.getObject(hit["Object"]) if hit.get("Object") else None
+        obj = self.move_hit_object(hit)
         component = hit.get("Component", "")
         gate = self.panel.selection_filter
         if obj is not None and (not hasattr(obj, "Placement")
@@ -840,7 +874,7 @@ class SelectionInput:
         gate = self.panel.selection_filter
 
         def selectable(hit):
-            obj = self.document.getObject(hit["Object"]) if hit.get("Object") else None
+            obj = self.move_hit_object(hit)
             return (obj is not None and hasattr(obj, "Placement")
                     and getattr(obj.ViewObject, "Selectable", True)
                     and (not gate.currentData() or gate.allow(self.document, obj, hit.get("Component", ""))))
@@ -858,10 +892,10 @@ class SelectionInput:
         elif self.native_grip:
             self.clear_grip_marker()
         if target is not None and hit and selectable(hit):
-            return hit["Object"], hit.get("Component", ""), target
+            return self.move_hit_object(hit).Name, hit.get("Component", ""), target
         for hit in self.view.getObjectsInfo(screen) or ():
             if selectable(hit):
-                return hit["Object"], hit.get("Component", ""), App.Vector(hit["x"], hit["y"], hit["z"])
+                return self.move_hit_object(hit).Name, hit.get("Component", ""), App.Vector(hit["x"], hit["y"], hit["z"])
         return None
 
     def clear_grip_marker(self):
@@ -888,7 +922,8 @@ class SelectionInput:
 
     def click(self, callback):
         event = callback.getEvent()
-        if event.getButton() != coin.SoMouseButtonEvent.BUTTON1 or not self.active():
+        if (event.getButton() != coin.SoMouseButtonEvent.BUTTON1
+                or QtWidgets.QApplication.mouseButtons() & NAVIGATION_BUTTONS or not self.active()):
             return
         if event.getState() == coin.SoButtonEvent.DOWN:
             value = self.value_at(event)
@@ -920,6 +955,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.pointer = None
         self.selection = None
         self.fillet = None
+        self.edit_dialog = None
         self.measure_menu = False
         self.measure_view = None
         self.last_command = None
@@ -940,14 +976,8 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.entry.textEdited.connect(self.edited_height)
         self.entry.installEventFilter(self)
         layout.addWidget(self.history)
-        input_row = QtWidgets.QHBoxLayout()
-        input_row.addWidget(self.entry, 1)
-        self.selection_filter = SubselectionFilter(self)
-        filter_label = QtWidgets.QLabel("Selezione")
-        filter_label.setBuddy(self.selection_filter)
-        input_row.addWidget(filter_label)
-        input_row.addWidget(self.selection_filter)
-        layout.addLayout(input_row)
+        self.selection_filter = selection_filter
+        layout.addWidget(self.entry)
         self.setWidget(contents)
         self.update_prompt()
         mdi = parent.findChild(QtWidgets.QMdiArea)
@@ -963,7 +993,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         stage = self.pointer or self.selection
         if stage is not None and (stage.move_clicks is not None or getattr(stage, "box_snaps", None) is not None
                                   or getattr(stage, "mode", None) in ("extrude", "presspull", "scale", "3DROTATE", "slice",
-                                                                     "slice_region", "slice_solid", "copyface", "explode")):
+                                                                     "slice_region", "slice_solid", "copyface", "explode", "edit")):
             QtCore.QTimer.singleShot(0, lambda: self.cancel() if
                                      stage in (self.pointer, self.selection) and not stage.active() else None)
 
@@ -971,13 +1001,19 @@ class CommandPanel(QtWidgets.QDockWidget):
         obj = stage.document.getObject(name)
         if obj is None:
             return
-        Gui.Selection.clearSelection()
         if self.selection_filter.currentData():
+            Gui.Selection.clearSelection()
             Gui.Selection.addSelection(obj, component)
+            moving = [obj]
         else:
-            Gui.Selection.addSelection(obj)
+            moving = group_pick_members(obj)
+            if not moving:
+                return
+            Gui.Selection.clearSelection()
+            for member in moving:
+                Gui.Selection.addSelection(member)
         self.stop_input()
-        self.start_points(editing.MovePoints(stage.document, [name], base=point))
+        self.start_points(editing.MovePoints(stage.document, [member.Name for member in moving], base=point))
         self.pointer.perpendicular.acquire_midpoint(screen)
         self.entry.setFocus()
 
@@ -1051,8 +1087,19 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument:
                     raise ValueError("Premi Invio dopo il nome del comando, poi immetti i punti.")
                 self.start_drawing(ALIASES.get(command, PRIMITIVE_ALIASES.get(command, command)))
-            elif command in ("DWG", "OPENDWG"):
+            elif command in ("DWG", "OPENDWG", "DXF", "OPENDXF"):
                 self.open_dwg(argument.strip().strip('"'))
+            elif command in ("EXPORTDXF", "DXFOUT"):
+                self.export_dxf(argument.strip().strip('"'))
+            elif command in ("GROUP", "UNGROUP"):
+                option = argument.strip().upper()
+                if command == "GROUP" and option in ("ON", "OFF"):
+                    group_mode.set_enabled(option == "ON")
+                    self.report("GROUP · " + option)
+                elif option:
+                    raise ValueError(f"Premi Invio dopo {command} per selezionare gli oggetti.")
+                else:
+                    self.start_with_preselection(command, command.lower())
             elif command in ("REG", "REGION"):
                 if argument:
                     raise ValueError("Premi Invio dopo REGION, poi seleziona i contorni.")
@@ -1062,7 +1109,7 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument:
                     raise ValueError("Premi Invio dopo EXTRUDE, poi inserisci l'altezza quando richiesta.")
                 self.start_with_preselection("EXTRUDE", "extrude")
-            elif command in ("PRESSPULL", "3DROTATE", "SLICE", "SCALE", "SC", "COPYFACE", "EXPLODE", "X"):
+            elif command in ("EDIT", "PRESSPULL", "3DROTATE", "SLICE", "SCALE", "SC", "COPYFACE", "EXPLODE", "X"):
                 if command == "SC":
                     command = "SCALE"
                 elif command == "X":
@@ -1094,7 +1141,7 @@ class CommandPanel(QtWidgets.QDockWidget):
 
     def start_drawing(self, command):
         if self.dwg.busy:
-            raise ValueError("Attendi il completamento dell'apertura DWG.")
+            raise ValueError("Attendi il completamento dell'apertura DWG/DXF.")
         if App.ActiveDocument is None:
             App.newDocument()
             view = Gui.activeDocument().activeView()
@@ -1132,7 +1179,7 @@ class CommandPanel(QtWidgets.QDockWidget):
 
     def require_document(self):
         if self.dwg.busy:
-            raise ValueError("Attendi il completamento dell'apertura DWG.")
+            raise ValueError("Attendi il completamento dell'apertura DWG/DXF.")
         if App.ActiveDocument is None or Gui.activeDocument() is None:
             raise ValueError("Apri o crea prima un disegno.")
 
@@ -1180,6 +1227,30 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.stop_input()
         self.start_points(command)
         self.entry.setFocus()
+
+    def edit_object(self, document):
+        objects = selected_objects(document)
+        if len(objects) != 1:
+            raise ValueError("EDIT · Seleziona un solo oggetto da modificare.")
+        obj = objects[0]
+        values = fields_for(obj)
+        self.stop_input()
+        if not values:
+            show_data_properties()
+            self.report(f"EDIT · {obj.Label} · Modifica le proprietà disponibili nella scheda Dati.")
+            return
+        dialog = EditDialog(obj, values)
+        self.edit_dialog = dialog
+        label = obj.Label
+
+        def finish(_):
+            if self.edit_dialog is dialog:
+                self.edit_dialog = None
+            if dialog.applied:
+                self.report(f"EDIT · Dimensioni aggiornate per {label}.")
+
+        dialog.finished.connect(finish)
+        dialog.open()
 
     def slice_next_operand(self, stage, obj, mode):
         stage.base_name = obj.Name
@@ -1282,6 +1353,22 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.report(SELECTION_PROMPTS[command.mode])
             return
         try:
+            if command.mode == "edit":
+                self.edit_object(command.document)
+                return
+            if command.mode in ("group", "ungroup"):
+                objects = selected_objects(command.document, whole_bodies=True)
+                if command.mode == "group":
+                    group = groups.create_group(command.document, objects)
+                    members = list(group.Members)
+                    self.report(f"GROUP · {group.Label} · {len(members)} oggetti")
+                else:
+                    members = groups.ungroup(command.document, objects)
+                    self.report(f"UNGROUP · {len(members)} oggetti ora indipendenti")
+                self.stop_input()
+                self.select_result(members)
+                self.entry.setFocus()
+                return
             if command.mode in ("slice", "slice_region", "slice_solid"):
                 self.confirm_slice(command)
                 return
@@ -1326,7 +1413,13 @@ class CommandPanel(QtWidgets.QDockWidget):
             elif command.mode == "extrude":
                 sources = selected_objects(command.document)
                 picks = selection[0].PickedPoints
-                extrusion = ExtrusionPoints(command.document, sources, picks[0] if picks else None)
+                anchor = picks[0] if picks else None
+                if anchor is None and sources:
+                    # FreeCAD omits PickedPoints for whole top-level objects.
+                    router = getattr(Gui.activeWorkbench(), "alt_selection", None)
+                    if router is not None:
+                        anchor = router.point_for(sources[0])
+                extrusion = ExtrusionPoints(command.document, sources, anchor)
                 self.stop_input()
                 self.start_points(extrusion)
                 self.entry.setFocus()
@@ -1403,6 +1496,8 @@ class CommandPanel(QtWidgets.QDockWidget):
             self.report(str(error))
 
     def stop_input(self):
+        if self.edit_dialog is not None:
+            self.edit_dialog.reject()
         measurement, self.measure_view = self.measure_view, None
         pointer, self.pointer = self.pointer, None
         selection, self.selection = self.selection, None
@@ -1437,23 +1532,70 @@ class CommandPanel(QtWidgets.QDockWidget):
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event):
-        self.selection_filter.setCurrentIndex(0)
         self.stop_input()
         super().closeEvent(event)
 
     def open_dwg(self, path=""):
         if self.dwg.busy:
-            self.report("Un'apertura DWG è già in corso.")
+            self.report("Un'apertura DWG/DXF è già in corso.")
             return
         self.stop_input()
         if not path:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Apri DWG", "", "Disegni DWG (*.dwg)")
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "Apri DWG/DXF 2D + 3D", "", "Disegni DWG/DXF (*.dwg *.dxf *.DWG *.DXF)"
+            )
         if path:
             self.dwg.open(path)
 
+    def export_dxf(self, path=""):
+        from .dxf_export import export_document
+
+        try:
+            self.require_document()
+            self.stop_input()
+            doc = App.ActiveDocument
+            selected = Gui.Selection.getSelection(doc.Name)
+            scope = f"selezione ({len(selected)} oggetti)" if selected else "intero documento"
+            if not path:
+                source = Path(doc.FileName) if doc.FileName else Path.home() / doc.Name
+                dialog = QtWidgets.QFileDialog(self, "Esporta DXF · " + scope)
+                dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
+                dialog.setNameFilter("Disegno DXF 2D + 3D (*.dxf)")
+                dialog.setDefaultSuffix("dxf")
+                dialog.selectFile(str(source.with_name(source.stem + "-export.dxf")))
+                if not dialog.exec():
+                    return
+                target = Path(dialog.selectedFiles()[0])
+            else:
+                target = Path(path).expanduser()
+                if not target.suffix:
+                    target = target.with_suffix(".dxf")
+                if target.exists() and QtWidgets.QMessageBox.question(
+                    self, "Esporta DXF", f"Sostituire il file {target}?",
+                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                    QtWidgets.QMessageBox.StandardButton.No,
+                ) != QtWidgets.QMessageBox.StandardButton.Yes:
+                    return
+            self.report(f"Esportazione DXF · {scope}…")
+            status = Gui.getMainWindow().statusBar()
+
+            def progress(text):
+                status.showMessage(text)
+                QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            try:
+                counts = export_document(doc, target, selected or None, progress)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+                status.clearMessage()
+            self.last_command = "EXPORTDXF"
+            summary = ", ".join(f"{n} {name}" for name, n in counts.items())
+            self.report(f"DXF salvato · {target} · {summary}")
+        except (OSError, ValueError, RuntimeError, Part.OCCError) as error:
+            self.report(f"Esportazione DXF interrotta · {error}")
+
     def focus_on_drawing(self):
-        Gui.activeDocument().activeView().viewTop()
-        Gui.activeDocument().activeView().fitAll()
         if self.dwg.keep_grid:
             grid_control.Activated(1)
         grid_control.schedule_refresh()

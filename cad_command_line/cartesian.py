@@ -7,7 +7,7 @@ import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
 from .move_preview import parent_placement
-from .navigation import VIEWER
+from .navigation import NAVIGATION_BUTTONS, VIEWER, primary_pointer_event
 from .reference_edge import world_shape
 from .selection_filter import selected_objects
 
@@ -202,9 +202,10 @@ class CartesianTools(QtCore.QObject):
         self.dirty = True
         self.consume_release = False
         self.timer = QtCore.QTimer(self)
-        self.timer.setInterval(50)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(32)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start()
+        self.panel.entry.textChanged.connect(self.schedule_refresh)
         Gui.Selection.addObserver(self)
         App.addDocumentObserver(self)
         self.mdi.subWindowActivated.connect(self.schedule_attach)
@@ -259,8 +260,13 @@ class CartesianTools(QtCore.QObject):
             self.canvas.unsetCursor()
         self.cursor_key = None
 
+    def schedule_refresh(self, *_):
+        if self.canvas is not None and not self.timer.isActive():
+            self.timer.start()
+
     def mark_dirty(self, *_):
         self.dirty = True
+        self.schedule_refresh()
 
     addSelection = removeSelection = clearSelection = setSelection = mark_dirty
     slotRecomputedDocument = slotUndoDocument = slotRedoDocument = mark_dirty
@@ -275,7 +281,7 @@ class CartesianTools(QtCore.QObject):
             return
         app = QtWidgets.QApplication
         buttons = app.mouseButtons()
-        navigation = buttons & (QtCore.Qt.MouseButton.MiddleButton | QtCore.Qt.MouseButton.RightButton)
+        navigation = buttons & NAVIGATION_BUTTONS
         doc = Gui.activeDocument()
         if navigation or app.activePopupWidget() or app.activeModalWidget() or doc is None or doc.getInEdit():
             self.restore_cursor()
@@ -316,7 +322,17 @@ class CartesianTools(QtCore.QObject):
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
         kind = event.type()
-        if kind not in (types.MouseButtonPress, types.MouseButtonRelease) or event.button() != QtCore.Qt.MouseButton.LeftButton:
+        # A camera change repaints the GL canvas. Coalesce those updates with
+        # hover/selection changes instead of polling the view while it is idle.
+        if kind in (types.Paint, types.MouseMove, types.Enter, types.Resize, types.Show, types.Wheel,
+                    types.FocusIn, types.FocusOut):
+            self.schedule_refresh()
+            return False
+        if kind not in (types.MouseButtonPress, types.MouseButtonRelease):
+            return False
+        self.schedule_refresh()
+        if not primary_pointer_event(event):
+            self.consume_release = False
             return False
         if kind == types.MouseButtonRelease:
             if self.consume_release:
@@ -339,6 +355,7 @@ class CartesianTools(QtCore.QObject):
 
     def close(self):
         self.timer.stop()
+        self.panel.entry.textChanged.disconnect(self.schedule_refresh)
         self.mdi.subWindowActivated.disconnect(self.schedule_attach)
         self.mdi = None
         Gui.Selection.removeObserver(self)
