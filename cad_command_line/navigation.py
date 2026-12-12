@@ -1,8 +1,10 @@
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from PySide import QtCore, QtWidgets
 from pivy import coin
 
+from .reference_edge import world_shape
 from .regions import shape_of
 
 
@@ -26,6 +28,23 @@ def primary_pointer_event(event):
     """A mouse event for hover or left picking, including the release's changed button."""
     buttons = event.button() | event.buttons()
     return buttons in (QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.LeftButton)
+
+
+def _object_center(view, document, screen):
+    hit = view.getObjectInfo(screen) or {}
+    root = hit.get("ParentObject") or document.getObject(hit.get("Object", ""))
+    if root is None or root.Document != document:
+        return None
+    path = hit.get("SubName") or hit.get("Component") or ""
+    # Strip the element name (including any topological mapping) to use the
+    # whole displayed instance of the clicked component, in world coordinates.
+    prefix, separator, _ = path.split(";", 1)[0].rpartition(".")
+    try:
+        shape = world_shape(root, prefix + separator) if prefix else shape_of(root)
+        bounds = shape.BoundBox
+    except (Part.OCCError, ReferenceError, RuntimeError, ValueError):
+        return None
+    return bounds.Center if _coin_box(bounds) is not None else None
 
 
 class WorkbenchOrbit(QtCore.QObject):
@@ -83,14 +102,21 @@ class WorkbenchOrbit(QtCore.QObject):
         viewer = view.graphicsView()
         if watched != viewer and not (watched.inherits("QOpenGLWidget") and watched.parentWidget() == viewer):
             return False
-        self.drag = view, self.pivot(view), event.globalPosition(), watched
+        local = event.position()
+        ratio = watched.devicePixelRatioF()
+        screen = round(local.x() * ratio), view.getSize()[1] - 1 - round(local.y() * ratio)
+        self.drag = view, self.pivot(view, screen), event.globalPosition(), watched
         return True
 
     @staticmethod
-    def pivot(view):
+    def pivot(view, screen=None):
         document = App.ActiveDocument
         camera_node = view.getCameraNode()
         if document is not None:
+            if screen is not None:
+                center = _object_center(view, document, screen)
+                if center is not None:
+                    return center
             objects = Gui.Selection.getSelection(document.Name)
             frustum = None
             if not objects:

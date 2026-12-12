@@ -11,7 +11,6 @@ from .input_tools import ortho_mode
 from .move_snaps import MoveSnaps
 from .presspull_input import OutlinePreview
 from .selection_filter import world_element
-from .view_styles import is_xray
 
 
 _Z = App.Vector(0, 0, 1)
@@ -54,7 +53,7 @@ class DrawingCursor:
         self.snapped = False
         self.snap_point = None
         if self.line:
-            ortho_mode.changed.connect(self.refresh)
+            ortho_mode.changed.connect(self.ortho_changed)
 
     def _face(self, screen):
         hit = self.view.getObjectInfo(screen) or {}
@@ -101,25 +100,20 @@ class DrawingCursor:
             self.snaps.clear_markers()
             self.pointer.clear_native_marker()
             return None
-        point = self.snaps.resolve_target(screen)
-        if point is None and Gui.Snapper.isEnabled("Lock"):
-            xray = is_xray(self.view)
-            native = self.pointer.draft_point(screen, self.snaps, xray)
-            mode = Gui.Snapper.cursorMode
-            if mode not in (None, "passive") or (xray and mode == "passive" and Gui.Snapper.snapInfo):
-                point = native
-        else:
-            self.pointer.clear_native_marker()
+        point = self.pointer.snap_target(screen, self.snaps)
         self.snapped = point is not None
         self.snap_point = point
         axis_base = getattr(cmd, "height_origin", None)
         if axis_base is not None:
+            axis = cmd.height_axis
             if point is not None:
-                return App.Vector(axis_base.x, axis_base.y, point.z)
-            return self.pointer.axis_point(screen, axis_base, _Z)
+                return axis_base + axis * (point - axis_base).dot(axis)
+            return self.pointer.axis_point(screen, axis_base, axis)
         if point is not None:
             return ortho_mode.constrain(cmd, point)
         base = cmd.last_point
+        if cmd.command == "SLICE":
+            return self.pointer.axis_point(screen, base, cmd.normal)
         if (self.line or self.copy_outline) and ortho_mode.enabled and base is not None:
             return self._ortho_point(screen, base)
         if self.circle and self.circle.stage in ("center", "size"):
@@ -132,7 +126,7 @@ class DrawingCursor:
         if self.circle and self.circle.stage == "center":
             return self._plane_point(screen, self.circle.origin, self.circle.normal)
         origin = base if base is not None else App.Vector()
-        normal = _Z
+        normal = cmd.height_axis if cmd.command == "CYLINDER" else _Z
         if (self.line or self.circle or self.copy_outline) and abs(self.view.getViewDirection().z) < 1e-6:
             normal = self.view.getViewDirection()
         return self._plane_point(screen, origin, normal)
@@ -144,6 +138,8 @@ class DrawingCursor:
             if self.circle and self.circle.stage == "face":
                 panel.advance(self.circle.set_face(self._face(screen)))
             elif point is not None:
+                if self.line:
+                    point = self.pointer.dimensions.destination(point)
                 if self.circle and self.circle.stage == "center" and not self.circle.plane_locked and not self.snapped:
                     face = self._face(screen)
                     if face is not None and face.findPlane() is not None:
@@ -156,6 +152,7 @@ class DrawingCursor:
     def hover(self, screen):
         point = self.pointer.point(screen)
         if self.line and point is not None:
+            point = self.pointer.dimensions.move(point)
             self.command.aim(point)
         self.draw(point)
         if self.circle and self.circle.stage == "size" and point is not None:
@@ -173,15 +170,20 @@ class DrawingCursor:
             paths = self.command.preview_paths(point)
             self.pointer.show_paths(paths)
         else:
-            self.pointer.show_preview(self.command.preview(point) if point is not None or self.circle else ())
+            preview = point is not None or self.circle or self.command.command == "SLICE"
+            self.pointer.show_preview(self.command.preview(point) if preview else ())
 
     def refresh(self):
         if self.screen is not None and self.pointer.active():
             self.pointer.hover_move(self.screen)
 
+    def ortho_changed(self):
+        self.pointer.dimensions.sync_stage()
+        self.refresh()
+
     def close(self):
         if self.copy_outline is not None:
             self.copy_outline.close()
         if self.line:
-            ortho_mode.changed.disconnect(self.refresh)
+            ortho_mode.changed.disconnect(self.ortho_changed)
         self.snaps.close()

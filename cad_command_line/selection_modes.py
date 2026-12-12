@@ -5,10 +5,11 @@ import re
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtCore
+from PySide import QtCore, QtGui
 
 
 COMMAND = "CadLine_SelectionFilter"
+_NATIVE_FILTER = "Part_SelectFilter"
 MODES = (
     ("", "No Filter", str(Path(__file__).with_name("icons") / "select-object.svg"),
      "Seleziona l’intero oggetto"),
@@ -46,6 +47,7 @@ class SelectionFilter(QtCore.QObject):
         super().__init__()
         self.mode = ""
         self.active = False
+        self._hidden_native_actions = set()
 
     def register(self):
         for name, mode in zip(self.GetCommands(), MODES):
@@ -73,14 +75,37 @@ class SelectionFilter(QtCore.QObject):
 
     def enable(self):
         self.active = True
+        # Part's gate is global and can outlive a workbench switch.
+        Gui.Selection.removeSelectionGate()
         if self.mode:
             Gui.Selection.addSelectionGate(self)
         Gui.Command.get(COMMAND).update()
+        self._hide_native_selector()
+        QtCore.QTimer.singleShot(0, self._hide_native_selector)
+
+    def _hide_native_selector(self):
+        if not self.active:
+            return
+        actions = Gui.getMainWindow().findChildren(QtGui.QAction, _NATIVE_FILTER)
+        native = Gui.Command.get(_NATIVE_FILTER)
+        if native is not None:
+            # Hiding the native menu entries also removes their shortcuts from use.
+            actions.extend(native.getAction())
+        for action in actions:
+            if action.isVisible():
+                self._hidden_native_actions.add(action)
+                action.setVisible(False)
 
     def disable(self):
         if self.active and self.mode:
             Gui.Selection.removeSelectionGate()
         self.active = False
+        for action in self._hidden_native_actions:
+            try:
+                action.setVisible(True)
+            except RuntimeError:
+                pass  # Qt may already have removed the action during teardown.
+        self._hidden_native_actions.clear()
 
     def choose(self, mode):
         # Trigger the menu action so FreeCAD updates the split button's icon and

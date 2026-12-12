@@ -4,10 +4,11 @@ import math
 
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from PySide import QtCore, QtGui, QtWidgets
 
 from .move_preview import parent_placement
-from .face_move import face_targets
+from .face_move import EdgeMoveTarget, edge_target, face_targets
 from .navigation import NAVIGATION_BUTTONS, VIEWER, primary_pointer_event
 from .reference_edge import world_shape
 from .selection_filter import selected_objects
@@ -19,6 +20,37 @@ AXES = (
     ("Z", App.Vector(0, 0, 1), QtGui.QColor("#67a9ff")),
 )
 OUTLINE = QtGui.QColor(27, 31, 36, 235)
+
+
+class GizmoOriginPoints:
+    command = "GIZMOORIGIN"
+    prompt = "Origine delle frecce · Clicca un punto sulla selezione · Esc annulla"
+    result = "Origine delle frecce aggiornata."
+    last_point = None
+    project_to_xy = False
+
+    def __init__(self, tool, document, names):
+        self.tool = tool
+        self.document = document
+        self.names = names
+        self.preview_point = None
+        self.valid = True
+
+    def feed(self, text):
+        if text:
+            raise ValueError(self.prompt)
+        return False
+
+    def hover(self, point):
+        self.preview_point = point
+        self.tool.schedule_refresh()
+
+    def accept_point(self, point):
+        if not self.valid:
+            raise ValueError("La selezione delle frecce è cambiata.")
+        self.tool.origin = App.Vector(point)
+        self.tool.schedule_refresh()
+        return True
 
 
 def selection_center(objects):
@@ -125,17 +157,25 @@ class AxisGizmo(QtWidgets.QWidget):
         self.hit_regions = []
         self.letter_paths = {}
         self.active_axis = self.hover_axis = None
+        self.allowed_axes = None
+        self.show_origin = self.hover_origin = False
         self.hide()
 
-    def place(self, center, directions, active_axis):
-        changed = (self.center, self.directions, self.active_axis) != (center, directions, active_axis)
+    def place(self, center, directions, active_axis, show_origin, allowed_axes=None):
+        changed = ((self.center, self.directions, self.active_axis, self.allowed_axes)
+                   != (center, directions, active_axis, allowed_axes))
         self.center, self.directions, self.active_axis = center, directions, active_axis
+        self.allowed_axes = allowed_axes
         if changed:
             self.build_handles()
         cursor = self.mapFromGlobal(QtGui.QCursor.pos())
-        hover = self.pick(cursor) if active_axis is None and self.rect().contains(cursor) else None
-        if changed or self.hover_axis != hover:
+        hover_origin = show_origin and self.hits_origin(cursor)
+        hover = None
+        if not hover_origin and active_axis is None and self.rect().contains(cursor):
+            hover = self.pick(cursor)
+        if changed or (self.hover_axis, self.show_origin, self.hover_origin) != (hover, show_origin, hover_origin):
             self.hover_axis = hover
+            self.show_origin, self.hover_origin = show_origin, hover_origin
             self.update()
         if self.isHidden():
             self.show()
@@ -145,7 +185,9 @@ class AxisGizmo(QtWidgets.QWidget):
                 self.stackUnder(button)
 
     def segments(self):
-        for axis, (dx, dy, forward) in zip(AXES, self.directions):
+        for index, (axis, (dx, dy, forward)) in enumerate(zip(AXES, self.directions)):
+            if self.allowed_axes is not None and index not in self.allowed_axes:
+                continue
             length = math.hypot(dx, dy)
             unit = QtCore.QPointF(dx / length, dy / length) if length >= 0.14 else None
             reach = 35 + 22 * min(1, length)
@@ -169,6 +211,9 @@ class AxisGizmo(QtWidgets.QWidget):
             self.letter_paths[letter] = path
             ink = _handle_ink(center, unit, reach, path.boundingRect())
             self.hit_regions.append((axis, ink, margin.createStroke(ink)))
+
+    def hits_origin(self, point):
+        return math.hypot(point.x() - self.center.x(), point.y() - self.center.y()) <= 4
 
     def pick(self, point, *, preserve_origin=False):
         p = QtCore.QPointF(point)
@@ -231,6 +276,10 @@ class AxisGizmo(QtWidgets.QWidget):
             painter.setBrush(color)
             painter.drawPath(path)
             painter.fillPath(path, color)
+        if self.show_origin:
+            painter.setPen(QtGui.QPen(OUTLINE, 1.5))
+            painter.setBrush(QtGui.QColor("#ffe18f" if self.hover_origin else "white"))
+            painter.drawRect(QtCore.QRectF(self.center.x() - 3, self.center.y() - 3, 6, 6))
 
 
 class CartesianTools(QtCore.QObject):
@@ -243,6 +292,11 @@ class CartesianTools(QtCore.QObject):
         self.saved_cursor = None
         self.cursor_key = None
         self.center = None
+        self.selection_bounds = None
+        self.picked_points = ()
+        self.edge_axes = None
+        self.display_anchor = None
+        self.origin = None
         self.dirty = True
         self.consume_release = False
         self.timer = QtCore.QTimer(self)
@@ -250,7 +304,7 @@ class CartesianTools(QtCore.QObject):
         self.timer.setInterval(32)
         self.timer.timeout.connect(self.refresh)
         self.panel.entry.textChanged.connect(self.schedule_refresh)
-        self.panel.selection_filter.changed.connect(self.mark_dirty)
+        self.panel.selection_filter.changed.connect(self.reset_origin)
         Gui.Selection.addObserver(self)
         App.addDocumentObserver(self)
         self.mdi.subWindowActivated.connect(self.schedule_attach)
@@ -284,8 +338,10 @@ class CartesianTools(QtCore.QObject):
     def canvas_destroyed(self, *_):
         self.canvas = self.gizmo = self.view = None
         self.cursor_key = self.saved_cursor = self.center = None
+        self.selection_bounds = self.display_anchor = self.edge_axes = None
+        self.picked_points = ()
         self.consume_release = False
-        self.dirty = True
+        self.reset_origin()
 
     def detach(self):
         if self.canvas is not None:
@@ -313,13 +369,72 @@ class CartesianTools(QtCore.QObject):
         self.dirty = True
         self.schedule_refresh()
 
-    addSelection = removeSelection = clearSelection = setSelection = mark_dirty
-    slotRecomputedDocument = slotUndoDocument = slotRedoDocument = mark_dirty
+    def reset_origin(self, *_):
+        self.origin = None
+        panel = self.panel
+        command = panel.point_command
+        if isinstance(command, GizmoOriginPoints):
+            command.valid = False
+            QtCore.QTimer.singleShot(0, lambda: panel.stop_input() if panel.point_command is command else None)
+        self.mark_dirty()
+
+    addSelection = removeSelection = clearSelection = setSelection = reset_origin
+    slotUndoDocument = slotRedoDocument = reset_origin
+    slotRecomputedDocument = mark_dirty
 
     def idle(self):
         panel = self.panel
         return not any((panel.point_command, panel.selection, panel.fillet,
                         panel.measure_menu, panel.dwg.busy))
+
+    def selection_anchor(self):
+        self.selection_bounds = self.edge_axes = None
+        self.picked_points = ()
+        document = App.ActiveDocument
+        mode = self.panel.selection_filter.currentData()
+        if mode not in ("Face", "Edge"):
+            return selection_center(selected_objects(document, whole_bodies=True))
+        selection = Gui.Selection.getSelectionEx(document.Name, 0)
+        try:
+            if mode == "Edge":
+                target = edge_target(document, selection)
+                self.edge_axes = target.axes
+                subshapes = (target.edge,)
+            else:
+                target = face_targets(document, selection)
+                subshapes = target.world_faces
+        except (ValueError, RuntimeError, Part.OCCError):
+            return None
+        bounds = App.BoundBox()
+        for shape in subshapes:
+            bounds.add(shape.BoundBox)
+        self.selection_bounds = bounds
+        bounds.enlarge(1e-6)
+        self.picked_points = tuple(point for item in selection for point in item.PickedPoints if bounds.isInside(point))
+        return target.center
+
+    def project_anchor(self, anchor, ratio):
+        x, y = self.view.getPointOnScreen(anchor)
+        return QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
+
+    def keep_selection_handles_visible(self, anchor, center, ratio, *, idle):
+        viewport = QtCore.QRectF(self.gizmo.rect())
+        if idle and self.origin is None:
+            for point in reversed(self.picked_points):
+                projected = self.project_anchor(point, ratio)
+                if viewport.contains(projected):
+                    return point, projected
+        if self.edge_axes is not None:
+            return anchor, center
+        corners = [self.project_anchor(self.selection_bounds.getPoint(i), ratio) for i in range(8)]
+        xs, ys = [p.x() for p in corners], [p.y() for p in corners]
+        outline = QtCore.QRectF(QtCore.QPointF(min(xs), min(ys)), QtCore.QPointF(max(xs), max(ys)))
+        if not outline.adjusted(-1, -1, 1, 1).intersects(viewport):
+            return anchor, center
+        margin = min(66, viewport.width() / 3, viewport.height() / 3)
+        inset = viewport.adjusted(margin, margin, -margin, -margin)
+        return anchor, QtCore.QPointF(max(inset.left(), min(center.x(), inset.right())),
+                                      max(inset.top(), min(center.y(), inset.bottom())))
 
     def refresh(self):
         if self.canvas is None or not self.canvas.isVisible() or self.view != self.main.getActiveWindow():
@@ -344,19 +459,17 @@ class CartesianTools(QtCore.QObject):
         command = self.panel.point_command
         axis = getattr(command, "axis", None)
         face_target = getattr(command, "target", None) if getattr(command, "command", "") == "MOVE" else None
+        picking_origin = isinstance(command, GizmoOriginPoints) and command.valid
+        idle = self.idle()
         if (axis is not None or face_target is not None) and self.panel.pointer is not None and self.panel.pointer.active():
             anchor = command.last_point if command.last_point is not None else face_target.center
-        elif self.idle():
+        elif idle or picking_origin:
             if self.dirty:
-                if self.panel.selection_filter.currentData() == "Face":
-                    try:
-                        self.center = face_targets(App.ActiveDocument).center
-                    except (ValueError, RuntimeError):
-                        self.center = None
-                else:
-                    self.center = selection_center(selected_objects(App.ActiveDocument, whole_bodies=True))
+                self.center = self.selection_anchor()
                 self.dirty = False
-            anchor = self.center
+            anchor = self.origin if self.origin is not None else self.center
+            if picking_origin and command.preview_point is not None:
+                anchor = command.preview_point
         else:
             anchor = None
         if anchor is None:
@@ -364,10 +477,15 @@ class CartesianTools(QtCore.QObject):
             return
         origin = self.canvas.mapTo(self.gizmo.parentWidget(), QtCore.QPoint(0, 0))
         self.gizmo.setGeometry(QtCore.QRect(origin, self.canvas.size()))
-        x, y = self.view.getPointOnScreen(anchor)
-        center = QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
+        center = self.project_anchor(anchor, ratio)
+        if (self.selection_bounds is not None and (idle or face_target is not None)
+                and not self.gizmo.rect().contains(center.toPoint())):
+            anchor, center = self.keep_selection_handles_visible(anchor, center, ratio, idle=idle)
+        self.display_anchor = anchor
         if axis is not None or self.gizmo.rect().contains(center.toPoint()):
-            self.gizmo.place(center, screen_axes(self.view, anchor), axis)
+            show_origin = picking_origin or idle
+            allowed = face_target.axes if isinstance(face_target, EdgeMoveTarget) else self.edge_axes if idle else None
+            self.gizmo.place(center, screen_axes(self.view, anchor), axis, show_origin, allowed)
         else:
             self.gizmo.hide()
 
@@ -390,12 +508,30 @@ class CartesianTools(QtCore.QObject):
         if not self.gizmo.isVisible():
             return False
         point = self.gizmo.mapFromGlobal(event.globalPosition())
+        if self.gizmo.show_origin and self.gizmo.hits_origin(point):
+            self.consume_release = True
+            if self.edge_axes is not None:
+                self.panel.start_axis_move(None, event.globalPosition().toPoint(), base=self.display_anchor)
+            else:
+                self.start_origin_pick()
+            return True
         axis = self.gizmo.pick(point)
         if axis is None:
             return False
         self.consume_release = True
-        self.panel.start_axis_move(axis, event.globalPosition().toPoint())
+        self.panel.start_axis_move(axis, event.globalPosition().toPoint(), base=self.display_anchor)
         return True
+
+    def start_origin_pick(self):
+        try:
+            document = App.ActiveDocument
+            objects = selected_objects(document, whole_bodies=True)
+            if objects:
+                command = GizmoOriginPoints(self, document, [obj.Name for obj in objects])
+                self.panel.start_points(command)
+                self.panel.entry.setFocus()
+        except (ValueError, RuntimeError) as error:
+            self.panel.report(str(error))
 
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
@@ -423,7 +559,7 @@ class CartesianTools(QtCore.QObject):
     def close(self):
         self.timer.stop()
         self.panel.entry.textChanged.disconnect(self.schedule_refresh)
-        self.panel.selection_filter.changed.disconnect(self.mark_dirty)
+        self.panel.selection_filter.changed.disconnect(self.reset_origin)
         self.mdi.subWindowActivated.disconnect(self.schedule_attach)
         self.mdi = None
         Gui.Selection.removeObserver(self)

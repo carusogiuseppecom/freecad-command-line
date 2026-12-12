@@ -414,7 +414,7 @@ class MovePoints:
 
     @property
     def prompt(self):
-        label = "MOVE facce" if self.target is not None else "MOVE"
+        label = f"MOVE {self.target.label}" if self.target is not None else "MOVE"
         if self.axis is not None:
             axis = ("X", "Y", "Z")[max(range(3), key=lambda i: abs(self.axis[i]))]
             return f"{label} · Asse {axis} · Indica il verso, digita la distanza in mm e premi Invio, oppure clicca"
@@ -428,9 +428,13 @@ class MovePoints:
 
     def aim(self, point):
         if self.last_point is not None:
-            delta = point - self.last_point
+            delta = self.displacement(point)
             if delta.Length > TOLERANCE:
                 self.direction = delta / delta.Length
+
+    def displacement(self, point):
+        delta = point - self.last_point
+        return self.axis * delta.dot(self.axis) if self.axis is not None else delta
 
     def feed(self, text):
         if not text:
@@ -448,9 +452,7 @@ class MovePoints:
         if self.last_point is None:
             self.last_point = point
             return False
-        delta = point - self.last_point
-        if self.axis is not None:
-            delta = self.axis * delta.dot(self.axis)
+        delta = self.displacement(point)
         if self.target is None:
             move(self.document, get_objects(self.document, self.names), delta)
             self.result = f"MOVE · Spostamento di {delta.Length:g} mm"
@@ -458,13 +460,30 @@ class MovePoints:
             from .face_move import apply_face_move
 
             apply_face_move(self.document, self.target, delta)
-            self.result = "MOVE · Modifica delle facce completata"
+            self.result = self.target.result_message
         import FreeCADGui as Gui
         Gui.Selection.clearSelection()
         return True
 
     def preview(self, point):
         return (self.last_point, point) if self.last_point is not None else ()
+
+
+class EdgeMovePoints(MovePoints):
+    @property
+    def prompt(self):
+        if self.axis is not None:
+            return super().prompt
+        return "MOVE spigolo · Clicca la destinazione o indica il verso e digita i mm · F8 perpendicolare allo spigolo"
+
+    def displacement(self, point):
+        from .input_tools import ortho_mode
+
+        delta = super().displacement(point)
+        if self.axis is None and ortho_mode.enabled:
+            direction = self.target.direction
+            delta -= direction * delta.dot(direction)
+        return delta
 
 
 class EditPoints:
@@ -610,10 +629,16 @@ def confirm(panel, stage, selection):
             panel.entry.setFocus()
             return
     elif mode == "MOVE":
-        if panel.selection_filter.currentData() == "Face":
+        filter_mode = panel.selection_filter.currentData()
+        if filter_mode == "Face":
             from .face_move import face_targets
 
             command = MovePoints(document, target=face_targets(document))
+        elif filter_mode == "Edge":
+            from .face_move import edge_target
+
+            target = edge_target(document)
+            command = EdgeMovePoints(document, base=target.center, target=target)
         else:
             from .selection_filter import selected_objects
 

@@ -42,6 +42,8 @@ class HandleTests(unittest.TestCase):
         end_on = region(Z, None, 35, letter)
         shaft = region(Y, P(-1, 0), 52, QtCore.QRectF(32, 96, 7, 9))
         gizmo = SimpleNamespace(center=P(100, 100), hit_regions=[shaft, end_on])
+        self.assertTrue(AxisGizmo.hits_origin(gizmo, P(100, 100)))
+        self.assertFalse(AxisGizmo.hits_origin(gizmo, P(105, 100)))
         self.assertEqual(AxisGizmo.pick(gizmo, P(100, 100)), Z)
         self.assertIsNone(AxisGizmo.pick(gizmo, P(99, 100), preserve_origin=True))
         self.assertEqual(AxisGizmo.pick(gizmo, P(105, 100), preserve_origin=True), Z)
@@ -59,6 +61,7 @@ class HandleTests(unittest.TestCase):
         tool = Mock()
         view = tool.view
         tool.main.getActiveWindow.return_value = view
+        tool.gizmo.hits_origin.return_value = False
         tool.gizmo.pick.return_value = Y
         pos = P(313.25, 207.75)
         event = Mock()
@@ -69,7 +72,14 @@ class HandleTests(unittest.TestCase):
         event.modifiers.return_value = QtCore.Qt.KeyboardModifier.NoModifier
         self.assertTrue(CartesianTools.press_handle(tool, view, event))
         tool.gizmo.mapFromGlobal.assert_called_with(pos)
-        tool.panel.start_axis_move.assert_called_once_with(Y, pos.toPoint())
+        tool.panel.start_axis_move.assert_called_once_with(Y, pos.toPoint(), base=tool.display_anchor)
+        tool.gizmo.hits_origin.return_value = True
+        tool.edge_axes = None
+        self.assertTrue(CartesianTools.press_handle(tool, view, event))
+        tool.start_origin_pick.assert_called_once_with()
+        tool.edge_axes = ()
+        self.assertTrue(CartesianTools.press_handle(tool, view, event))
+        tool.panel.start_axis_move.assert_called_with(None, pos.toPoint(), base=tool.display_anchor)
         event.modifiers.return_value = QtCore.Qt.KeyboardModifier.ControlModifier
         self.assertFalse(CartesianTools.press_handle(tool, view, event))
         event.modifiers.return_value = QtCore.Qt.KeyboardModifier.NoModifier
@@ -78,4 +88,4 @@ class HandleTests(unittest.TestCase):
         event.buttons.return_value = QtCore.Qt.MouseButton.LeftButton
         tool.idle.return_value = False
         self.assertFalse(CartesianTools.press_handle(tool, view, event))
-        tool.panel.start_axis_move.assert_called_once()
+        self.assertEqual(tool.panel.start_axis_move.call_count, 2)

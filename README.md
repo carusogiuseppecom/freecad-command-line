@@ -39,7 +39,7 @@ In **X-ray**, durante un comando di disegno o di spostamento, attiva **Snap Lock
 | `RECREG` | Disegna una regione rettangolare. Clicca due angoli opposti oppure indica il primo angolo e le due misure. |
 | `POLYREG` | Clicca i vertici della regione nell’ordine desiderato. Digita `C` e premi Invio per chiudere il contorno e creare la faccia. |
 | `BOX` | Primo angolo, angolo opposto della faccia di base e profondità lungo il terzo asse. Puoi confermare ciascuna fase con il mouse o inserire le misure in mm. |
-| `CYLINDER` o `CILINDRO` | Centro della base, raggio (o `D` per il diametro), altezza. |
+| `CYLINDER` o `CILINDRO` | Centro della base, raggio (o `D` per il diametro), altezza. Prima di confermare il raggio, digita `XY`, `XZ` o `YZ` per scegliere il piano della base. |
 | `CONE` o `CONO` | Centro, raggio di base e altezza. Al prompt dell’altezza scegli `T` per impostare il raggio superiore di un tronco di cono. |
 | `SPHERE` o `SFERA` | Centro e raggio, oppure `D` per il diametro. |
 | `PYRAMID` o `PIRAMIDE` | Centro, raggio fino a un vertice della base e altezza. La base iniziale è quadrata. Con `L` scegli da 3 a 32 lati. |
@@ -49,9 +49,9 @@ In **X-ray**, durante un comando di disegno o di spostamento, attiva **Snap Lock
 | `REGION` o `REG` | Seleziona i contorni chiusi, poi premi Invio. |
 | `EXTRUDE` o `EXT` | Seleziona una o più regioni e conferma con Invio. Muovi il mouse per vedere l’estrusione e clicca per crearla, oppure digita l’altezza in mm e premi Invio. |
 | `EDIT` | Seleziona un oggetto e premi **EDIT** nella barra **Modifica geometria**, oppure digita `EDIT` e clicca l’oggetto. Modifica le quote in mm e conferma con **Invio**. Per gli oggetti senza quote riconosciute il comando apre la scheda **Dati** di FreeCAD. |
-| `PRESSPULL` | Clicca una faccia piana. Digita la distanza con segno in mm oppure sposta il cursore e clicca per confermare. |
+| `PRESSPULL` | Clicca una faccia piana. Digita la distanza con segno in mm oppure clicca, anche con uno snap. |
 | `SUBTRACT` o `SU` | Seleziona la base e premi Invio. Seleziona gli oggetti da sottrarre e premi Invio. Funziona su solidi o su regioni complanari. |
-| `SLICE` | Seleziona un solido e una regione piana che lo attraversa. Il taglio crea un oggetto per ogni pezzo. |
+| `SLICE` | Seleziona un solido e digita `XY`, `XZ` o `YZ` per posizionare un piano di taglio. Puoi anche usare una regione piana. |
 | `COPYFACE` | Seleziona una o più facce. Premi Invio al prompt del punto base per copiarle sul posto, oppure indica punto base e destinazione. |
 | `EXPLODE` o `X` | Scompone gli oggetti selezionati in elementi indipendenti. Un solido produce facce, una regione o una spezzata produce bordi, un composto produce i suoi componenti diretti. |
 | `UNION` o `UNI` | Seleziona almeno due solidi oppure contorni chiusi o regioni sullo stesso piano, poi premi Invio. |
@@ -74,6 +74,8 @@ Nella barra **Griglia e snap**, **Griglia XY** mostra o nasconde la griglia per 
 
 Con `LINE` ogni segmento è un oggetto modificabile. Per tracciare un segmento lungo 25 mm, clicca il punto iniziale, sposta il cursore nel verso desiderato, digita `25` e premi **Invio**. Con **F8** puoi seguire uno degli assi. Puoi anche unire direttamente due snap a quote Z diverse.
 
+Con **Orto** spento, dopo il primo punto compaiono **Lunghezza** in mm e **Angolo** in gradi rispetto a +X, in senso antiorario nel piano XY. **Tab** passa da un campo all’altro. Digita una o entrambe le quote e premi **Invio** nel campo per confermare il segmento. I campi vuoti seguono il puntatore. Quando digiti l’angolo, il segmento si sviluppa alla quota Z del punto iniziale. Per esempio, con lunghezza `25` e angolo `330` la linea va verso destra e in basso nella vista dall’alto.
+
 Per portare un segmento esistente a 25 mm, selezionalo, avvia `EDIT` e scrivi `25` in **Lunghezza**. Il primo estremo resta fermo e il secondo si sposta lungo la direzione originale, anche per una linea inclinata in 3D. Su un cilindro puoi scegliere **Raggio** o **Diametro** e modificare anche **Altezza** nella stessa finestra. **Tab** passa al campo successivo, **Esc** annulla e **Ctrl+Z** ripristina le quote dopo la conferma.
 
 Se usi una maniglia gialla di Draft per spostare un estremo, clicca un campo delle coordinate o raggiungilo con **Tab**. Mentre scrivi puoi muovere il mouse senza cambiare i valori. Premi **Invio** per posizionare l’estremo. Per riprendere col mouse, fai un clic nella vista e un secondo clic nel punto di destinazione. Le quote della maniglia seguono le modalità di coordinate e spostamento di Draft.
@@ -90,15 +92,29 @@ La griglia si vede sullo sfondo con linee sottili e poco contrastate. Le divisio
 
 Apri la freccia del pulsante **Filtro di selezione** nella barra **Riga di comando**. In **No Filter**, la modalità iniziale, un clic su un vertice, uno spigolo o una faccia seleziona ed evidenzia l’intero oggetto. Con **Vertex**, **Edge** o **Face** selezioni rispettivamente un vertice, uno spigolo o una faccia. L’icona del pulsante mostra il filtro attivo.
 
+In **Disegno a comandi** è visibile il selettore dell’addon. Il selettore nativo di FreeCAD torna disponibile quando passi a un altro workbench.
+
 Durante la selezione, un clic sinistro sullo sfondo vuoto della vista 3D deseleziona tutti gli oggetti o sottoelementi selezionati nel disegno attivo. Durante un comando che richiede un punto, il clic continua a indicare quel punto.
 
 Le frecce cartesiane hanno priorità sulla geometria visibile sotto il cursore. Puoi prendere lo stelo, la punta o la lettera dell’asse, anche sopra un’altra faccia. La linea guida che attraversa la vista lascia liberi i clic per indicare la destinazione.
+
+Per cambiare il punto base, clicca il quadratino al centro delle frecce e poi un punto della selezione. Con **Snap Lock** puoi agganciare un estremo, un punto medio o un centro. Il pezzo resta fermo e le frecce partono dal nuovo riferimento finché mantieni la selezione. Premi **Esc** durante la scelta per conservare il riferimento precedente.
+
+Con **Snap Lock** attivo puoi usare gli snap anche mentre sposti l’intero oggetto con una freccia. Puoi prendere un riferimento sulla sua posizione di partenza o su un altro pezzo. Lo spostamento usa la coordinata dello snap lungo l’asse scelto.
 
 Con **`SELECTIONCYCLING = 2`** (impostazione iniziale), un clic di selezione che incontra più candidati apre un elenco vicino al cursore. **No Filter** elenca gli oggetti, mentre **Face**, **Edge** e **Vertex** distinguono anche gli elementi dello stesso pezzo. Passa su una voce per evidenziarla e clicca per selezionarla. Puoi anche usare **↑/↓** e **Invio**. **Esc** chiude l’elenco e conserva la selezione, **Nessuno** la svuota. Digita **`SELECTIONCYCLING = 0`** per tornare alla selezione diretta. La preferenza si conserva al riavvio.
 
 Per raccordare due spigoli di un pezzo, scegli **Edge**, clicca il primo e aggiungi il secondo con **Ctrl+clic** o **Alt+clic**, poi avvia `FILLET`. I comandi che chiedono esplicitamente una faccia o uno spigolo possono acquisirli anche in **No Filter**.
 
+### Spostare uno spigolo
+
+Con il filtro **Edge**, seleziona uno spigolo diritto. Clicca o trascina il quadratino sullo spigolo per spostarne i due estremi, anche se è inclinato o collegato a raccordi circolari. Con **Orto** attivo (**F8**) lo spostamento dal quadratino è perpendicolare allo spigolo. Con **Orto** spento segui liberamente il puntatore. Le frecce disponibili permettono di scegliere un asse. Puoi confermare con uno snap oppure indicare il verso e digitare la distanza.
+
+Sollevando uno spigolo superiore di una scatola, la faccia si inclina e il bordo opposto resta fermo. Se la deformazione rende una faccia poligonale non piana, la faccia viene suddivisa per seguire i nuovi bordi. Se lo spigolo raggiunge il bordo opposto e la faccia si annulla, il comando la rimuove quando le facce rimanenti formano un solido chiuso.
+
 ### Spostare una faccia, un foro o una cava
+
+Con il filtro **Face**, seleziona le facce e premi **Canc** oppure scegli **Modifica → Elimina facce**. Per eliminare un foro, seleziona la parete cilindrica interna. Il comando richiude il foro quando può ricostruire un solido valido. Puoi usare **Alt+clic** per selezionare più facce o più fori e **Ctrl+Z** per annullare.
 
 Scegli **Face** e clicca una faccia del solido, anche in X-ray. Le frecce **X/Y/Z** appaiono al centro della selezione. Trascina una freccia e rilasciala per confermare. Per una misura precisa, clicca la freccia, indica il verso con il mouse, digita la distanza in millimetri e premi **Invio**. Puoi anche avviare prima `MOVE` e scegliere la faccia durante il comando. **Esc** annulla l’anteprima e **Ctrl+Z** annulla la modifica confermata.
 
@@ -164,7 +180,7 @@ Con `REGION` seleziona rettangoli, cerchi, polilinee chiuse oppure linee e archi
 
 ## Solidi
 
-Il menu a tendina **Primitive solide** nella barra **Profili e solidi** raccoglie BOX, CYLINDER, CONE, SPHERE, PYRAMID, WEDGE, TORUS e POLYSOLID. Cilindro, cono, piramide e cuneo hanno la base parallela a XY, alla quota del primo punto. Un’altezza negativa li sviluppa verso −Z. Per una parete con `POLYSOLID`, imposta ad esempio `W 4` e `H 20`, clicca i vertici in ordine e premi Invio per ottenere un unico solido.
+Il menu a tendina **Primitive solide** nella barra **Profili e solidi** raccoglie BOX, CYLINDER, CONE, SPHERE, PYRAMID, WEDGE, TORUS e POLYSOLID. La base del cilindro passa per il centro scelto ed è parallela a XY per impostazione iniziale. Puoi cambiare piano con `XY`, `XZ` o `YZ` (anche `YX`, `ZX` o `ZY`) e Invio. L’altezza si sviluppa lungo l’asse rimanente. Un valore negativo inverte il verso. Per cono, piramide e cuneo la base è parallela a XY e un’altezza negativa sviluppa il solido verso −Z. Per una parete con `POLYSOLID`, imposta ad esempio `W 4` e `H 20`, clicca i vertici in ordine e premi Invio per ottenere un unico solido.
 
 Con `COPYFACE`, una faccia piana diventa una regione indipendente pronta per `EXTRUDE` o `SLICE`. Una faccia curva diventa una superficie con la sua curvatura. Le copie conservano orientamento, contorni e fori. Puoi traslarle anche digitando uno spostamento come `@0,0,10`. Le facce originali rimangono nel pezzo.
 
@@ -172,9 +188,13 @@ Con `EXPLODE` puoi passare, per esempio, da una box a sei facce distinte, quindi
 
 Per dividere un solido, selezionalo insieme alla regione di taglio con **Ctrl**, in qualsiasi ordine, e avvia `SLICE`. Puoi anche avviare il comando per primo e confermare ciascuna selezione con **Invio**. Il taglio segue il contorno effettivo della regione, compresi eventuali fori, e deve separare il materiale. Se la regione è troppo piccola o è tangente, puoi sceglierne un'altra. Il comando crea solidi indipendenti e conserva nell'albero il solido e la regione originali, nascosti. **Ctrl+Z** annulla l'intero taglio.
 
+Per il taglio con un piano infinito, seleziona il solido, avvia `SLICE` e digita `XY`, `XZ` o `YZ` (anche `YX`, `ZX` o `ZY`). Puoi scegliere il piano anche prima del solido con `SLICE XZ`, poi selezionare il solido e premere **Invio**. L’anteprima segue il cursore. Attiva **Snap Lock** e clicca un punto sul solido o su un altro pezzo per impostare la quota. Puoi anche digitare direttamente la quota lungo l’asse perpendicolare, per esempio `55` per un piano XZ a Y = 55 mm. Il piano divide il solido e l’anteprima scompare al termine.
+
 Ad esempio, per dividere a metà una box da 20 × 10 × 12 mm posta all'origine, avvia `RECREG` sul piano XY, digita `-2,-2,6` come primo angolo, poi `24` e `14` come lati. Seleziona la box e la regione e digita `SLICE`. Ottieni due solidi alti 6 mm.
 
 Con `PRESSPULL` puoi anche partire da una faccia già selezionata. Su un solido, `8` aggiunge 8 mm di materiale lungo la normale uscente della faccia e `-3` ne asporta 3 mm. Il contorno in anteprima comprende gli eventuali fori. Su una regione piana entrambi i segni creano un solido, ciascuno nel proprio verso. Il risultato è una forma statica e l’oggetto di partenza rimane nell’albero. **Esc** annulla l’anteprima e **Ctrl+Z** annulla un’operazione confermata.
+
+Con **Snap Lock** attivo puoi allineare la faccia a un punto dello stesso pezzo o di un altro oggetto, anche in X-ray. Il contorno in anteprima e la distanza mostrata seguono lo snap lungo la normale alla faccia. Ad esempio, agganciando un vertice di un altro pezzo mentre sposti una faccia orizzontale, la faccia raggiunge la quota Z del vertice.
 
 Con `3DROTATE` ruoti gli oggetti interi. Premi Invio al prompt del punto base per usare il centro della selezione, oppure clicca un punto o digitane le coordinate. Scegli un anello o digita `X`, `Y` o `Z`. Gli angoli positivi seguono la regola della mano destra. Per ruotare di un quarto di giro attorno alla verticale nell’altro verso, scegli `Z` e inserisci `-90`. Con il mouse puoi trascinare un anello oppure cliccarlo, indicare un punto di riferimento e poi il punto finale. Per una rotazione libera in 3D, digita `LIBERA` o usa l’anello esterno tratteggiato.
 
@@ -190,7 +210,7 @@ Con **Orto (F8)** attivo, `3DROTATE` aggancia l’angolo al multiplo di **90°**
 
 ## Orbita
 
-Nella vista 3D tieni premuto **Maiusc** e trascina con il pulsante centrale della rotellina. Il trascinamento orizzontale gira attorno all'asse Z del disegno. Quello verticale inclina la vista attorno all'asse orizzontale dello schermo. Il centro dell'orbita segue la selezione o, a selezione vuota, la geometria visibile.
+Nella vista 3D tieni premuto **Maiusc** e trascina con il pulsante centrale della rotellina. Il trascinamento orizzontale gira attorno all'asse Z del disegno. Quello verticale inclina la vista attorno all'asse orizzontale dello schermo. L’orbita usa il centro dell’oggetto sotto il puntatore all’inizio del trascinamento. Sullo sfondo o sulla griglia, il centro segue la selezione o, a selezione vuota, la geometria visibile.
 
 Con lo stile di navigazione **CAD**, trascina con il pulsante centrale per il pan e gira la rotellina per lo zoom. Puoi usarli anche mentre scegli i punti di un disegno.
 

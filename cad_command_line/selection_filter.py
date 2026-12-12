@@ -1,7 +1,7 @@
 import FreeCAD as App
 import FreeCADGui as Gui
 import Part
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 
 from . import groups, selection_cycling
 from .group_mode import group_mode
@@ -74,10 +74,16 @@ class AltClickSelection(QtCore.QObject):
         self.revision = 0
         self.pick_points = {}
         self.cycle_menu = None
+        self.face_delete = QtGui.QAction("Elimina facce", self)
+        self.face_delete.setObjectName("CadLine_DeleteFaces")
+        self.face_delete.triggered.connect(panel.delete_faces)
+        self.hidden_delete_actions = set()
         Gui.Selection.addObserver(self, 0)
         group_mode.changed.connect(self.invalidate)
         panel.selection_filter.changed.connect(self.invalidate)
+        panel.selection_filter.changed.connect(self.update_face_delete)
         QtWidgets.QApplication.instance().installEventFilter(self)
+        self.update_face_delete()
 
     def invalidate(self, *_):
         self.revision += 1
@@ -117,8 +123,37 @@ class AltClickSelection(QtCore.QObject):
         Gui.Selection.removeObserver(self)
         group_mode.changed.disconnect(self.invalidate)
         self.panel.selection_filter.changed.disconnect(self.invalidate)
+        self.panel.selection_filter.changed.disconnect(self.update_face_delete)
+        self.restore_native_delete()
         self.invalidate()
         self.deleteLater()
+
+    def update_face_delete(self, *_):
+        if self.panel.selection_filter.currentData() != "Face":
+            self.restore_native_delete()
+            return
+        native = Gui.Command.get("Std_Delete")
+        if native is None:
+            return
+        for action in native.getAction():
+            self.face_delete.setShortcuts(action.shortcuts())
+            self.face_delete.setShortcutContext(action.shortcutContext())
+            for widget in action.associatedObjects():
+                if isinstance(widget, QtWidgets.QMenu) and self.face_delete not in widget.actions():
+                    widget.insertAction(action, self.face_delete)
+            if action.isVisible():
+                self.hidden_delete_actions.add(action)
+                action.setVisible(False)
+
+    def restore_native_delete(self):
+        for widget in self.face_delete.associatedObjects():
+            widget.removeAction(self.face_delete)
+        for action in self.hidden_delete_actions:
+            try:
+                action.setVisible(True)
+            except RuntimeError:
+                pass  # Qt may have rebuilt the menu during a workbench switch.
+        self.hidden_delete_actions.clear()
 
     def toggle_pick(self, view, widget, position):
         document = Gui.activeDocument()
@@ -190,12 +225,12 @@ class AltClickSelection(QtCore.QObject):
         key = self.panel.selection_filter.currentData()
         if stage is not None and not key and not self.object_stage():
             return None  # Let commands with their own subelement picker handle the click.
+        if key == "Face" and ((stage is not None and stage.mode == "MOVE")
+                              or event.modifiers() == QtCore.Qt.KeyboardModifier.AltModifier):
+            return None  # MOVE and Alt+click already pick a face or a grip directly.
         ratio = widget.devicePixelRatioF()
         pos = event.position()
         screen = round(pos.x() * ratio), view.getSize()[1] - 1 - round(pos.y() * ratio)
-        if stage is not None and stage.mode == "MOVE" and key == "Face" and not event.modifiers():
-            if stage.face_hit is not None and stage.move_snaps.resolve(screen, None) is not None:
-                return None  # An acquired source grip identifies the intended face.
         choices = selection_cycling.candidates(view, App.ActiveDocument, screen, key)
         return _CyclePick(choices, screen) if len(choices) > 1 else None
 
@@ -357,6 +392,10 @@ class AltClickSelection(QtCore.QObject):
     def eventFilter(self, watched, event):
         types = QtCore.QEvent.Type
         kind = event.type()
+        if self.hidden_delete_actions and kind == types.Show and isinstance(watched, QtWidgets.QMenu):
+            for action in watched.actions():
+                if action in self.hidden_delete_actions and self.face_delete not in watched.actions():
+                    watched.insertAction(action, self.face_delete)
         if kind == types.ApplicationDeactivate:
             self.invalidate()
         if kind in (types.ShortcutOverride, types.KeyPress):

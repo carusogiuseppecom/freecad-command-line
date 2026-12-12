@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import FreeCAD as App
-from PySide import QtCore
+from PySide import QtCore, QtWidgets
 
 from cad_command_line import groups, selection_filter as picks
 from cad_command_line.selection_modes import SelectionFilter
@@ -13,7 +13,7 @@ from cad_command_line.selection_modes import SelectionFilter
 class SelectionPolicyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+        cls.application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     def setUp(self):
         self.doc = App.newDocument("SelectionPolicy")
@@ -21,6 +21,7 @@ class SelectionPolicyTest(unittest.TestCase):
         self.box = self.doc.addObject("Part::Box", "Box")
         self.panel = QtCore.QObject()
         self.panel.selection_filter = SelectionFilter()
+        self.panel.delete_faces = Mock()
         self.panel.selection = self.panel.point_command = None
         self.panel.fillet = self.panel.measure_menu = False
         self.panel.dwg = Mock(busy=False)

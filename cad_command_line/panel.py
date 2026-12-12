@@ -8,6 +8,7 @@ from pivy import coin
 
 from . import editing, fillet_radius, groups, presspull, selection_cycling, slicing, xray_draft
 from .box_dimensions import BoxDimensions
+from .cartesian import GizmoOriginPoints, selection_center
 from .circle import CirclePoints
 from .copyface import CopyFacePoints
 from .drawing import ALIASES, TOLERANCE, Drawing
@@ -18,10 +19,10 @@ from .edit_dimensions import dimension_notice, fields_for
 from .explode import explode_objects
 from .extrusion_input import ExtrusionPoints
 from .extrusion_preview import ExtrusionPreview
-from .face_move import face_targets, target_from_hit
+from .face_move import delete_selected_faces, edge_target, face_targets, target_from_hit
 from .face_move_preview import FaceMovePreview
 from .face_snap_hint import FaceSnapHint
-from .input_tools import DimensionInput, ortho_mode
+from .input_tools import DimensionInput, LineDimensions, ortho_mode
 from .grid import COMMAND as GRID_COMMAND, grid_control, prepare_plane
 from .group_mode import COMMAND as GROUP_MODE_COMMAND, group_mode
 from .measure import MEASURE_PROMPT, OPTIONS, MeasureView, PointMeasure, measure_shapes, quick_measure
@@ -67,7 +68,7 @@ MODELING_TOOLS = {
         ("POLYREG", "Draft_Polygon"),
         ("Primitives", PRIMITIVE_TOOLS[0][1]),
         ("REGION", ":/icons/tools/Part_MakeFace.svg"), ("EXTRUDE", "Part_Extrude"),
-        ("PRESSPULL", "PartDesign_Pad"),
+        ("PRESSPULL", ":/icons/PartDesign_Pad.svg"),
     ],
     "Modifica geometria": [
         ("EDIT", "Draft_Edit"), ("FILLET", "Part_Fillet"), ("TRIM", "Draft_Trimex"), ("UNION", "Part_Fuse"),
@@ -91,8 +92,8 @@ SELECTION_PROMPTS = {
     "copyface": "COPYFACE · Seleziona le facce da copiare (Ctrl per aggiungere), poi premi Invio",
     "explode": "EXPLODE · Seleziona gli oggetti da scomporre (Ctrl per aggiungere), poi premi Invio",
     "3DROTATE": "3DROTATE · Seleziona gli oggetti (Ctrl per aggiungere), poi premi Invio",
-    "slice": "SLICE · Seleziona un solido o una regione e premi Invio, oppure entrambi con Ctrl",
-    "slice_region": "SLICE · Seleziona la regione di taglio e premi Invio",
+    "slice": "SLICE · Seleziona un solido o una regione e premi Invio · XY/XZ/YZ per il piano",
+    "slice_region": "SLICE · Digita XY/XZ/YZ oppure seleziona la regione di taglio e premi Invio",
     "slice_solid": "SLICE · Seleziona il solido da dividere e premi Invio",
     "subtract_base": "SUBTRACT · Seleziona il solido o la regione di partenza e premi Invio",
     "subtract_tools": "SUBTRACT · Seleziona gli oggetti da sottrarre (Ctrl per aggiungere), poi premi Invio",
@@ -101,6 +102,7 @@ SELECTION_PROMPTS = {
     "volume": "MEA V · Seleziona i solidi, poi premi Invio",
     "quick": "MEA Q · Passa su un bordo o una faccia. Clic per registrare, Esc per uscire",
 }
+SLICE_SELECTION_MODES = {"slice", "slice_region", "slice_solid"}
 
 
 class Action:
@@ -133,6 +135,7 @@ class PrimitiveGroup:
 def register_commands():
     import DraftTools  # Registers Draft's grid, snaps and trackers.
     import PartGui  # Registers the Part toolbar icons.
+    import PartDesignGui  # Makes the PRESSPULL icon available on startup.
     from draftguitools import gui_snaps  # Registers checkable snap commands.
 
     Gui.addCommand("CadLine_Show", Action("Riga di comando", "Draft_Line", show_panel,
@@ -218,7 +221,11 @@ class ViewportMouse(QtCore.QObject):
     def begin_axis_drag(self, global_position):
         pos = self.canvas.mapFromGlobal(global_position)
         command = self.stage.command
-        origin = self.stage.axis_point(self.screen_at(pos), command.last_point, command.axis)
+        screen = self.screen_at(pos)
+        if command.axis is None:
+            origin = self.stage.edge_plane_point(screen)
+        else:
+            origin = self.stage.axis_point(screen, command.last_point, command.axis)
         self.axis_press = pos, origin
 
     def axis_drag(self, event, screen):
@@ -231,9 +238,7 @@ class ViewportMouse(QtCore.QObject):
         # A handle is grabbed at its arrowhead. Measure from that pixel so
         # the face does not jump by the projected length of the arrow.
         stage = self.stage
-        point = stage.move_point(screen)
-        if stage.snapped_point is None:
-            point = stage.command.last_point + (point - origin)
+        point = stage.move_point(screen, drag_origin=origin)
         delta = point - stage.command.last_point
         if released:
             QtCore.QTimer.singleShot(0, lambda: stage.panel.accept_click(stage, point) if stage.active() else None)
@@ -247,8 +252,7 @@ class ViewportMouse(QtCore.QObject):
         types = QtCore.QEvent.Type
         if kind in (types.Leave, types.Hide, types.Wheel, types.MouseButtonPress):
             snaps = getattr(self.stage, "move_snaps", None)
-            if (snaps is not None and snaps.face_target is not None
-                    and (kind != types.MouseButtonPress or not primary_pointer_event(event))):
+            if snaps is not None and (kind != types.MouseButtonPress or not primary_pointer_event(event)):
                 snaps.clear_markers()
         if kind in (types.UngrabMouse, types.Hide):
             self.press_value = self.axis_press = None
@@ -325,7 +329,8 @@ class PointerInput:
         self.native_marker = False
         self.dimensions = None
         name = getattr(point_command, "command", "")
-        track_perpendicular = name == "LINE" or (name == "MOVE" and point_command.axis is None)
+        track_perpendicular = name == "LINE" or (name == "MOVE" and point_command.axis is None
+                                                and not isinstance(point_command, editing.EdgeMovePoints))
         # FreeCAD 26.3 renders delayed Coin annotations in its model subtree.
         self.scene = _model_root(view) if track_perpendicular else view.getSceneGraph()
         self.preview = coin.SoSeparator()
@@ -342,7 +347,7 @@ class PointerInput:
         for node in (unpickable, style, color, self.vertices):
             self.preview.addChild(node)
         self.base_face = None
-        if getattr(point_command, "command", "") in ("BOX", "RECREG"):
+        if name in ("BOX", "RECREG", "SLICE"):
             fill = coin.SoSeparator()
             material = coin.SoMaterial()
             material.diffuseColor = (0.25, 0.70, 0.95)
@@ -373,15 +378,20 @@ class PointerInput:
         else:
             self.scene.addChild(self.preview)
         try:
-            command = getattr(point_command, "command", "")
-            if command in ("LINE", "CIRCLE", "COPYFACE", "POLYSOLID") or command in PRIMITIVE_ALIASES:
+            if name in ("LINE", "CIRCLE", "COPYFACE", "POLYSOLID", "SLICE") or name in PRIMITIVE_ALIASES:
                 self.drawing_cursor = DrawingCursor(self)
+                self.move_clicks = ViewportMouse(self)
+                if name == "LINE":
+                    self.dimensions = LineDimensions(self)
+            elif isinstance(point_command, GizmoOriginPoints):
+                self.move_snaps = MoveSnaps(view, point_command.document, point_command.names)
                 self.move_clicks = ViewportMouse(self)
             elif isinstance(point_command, ExtrusionPoints):
                 self.extrusion_preview = ExtrusionPreview(view, point_command.profiles)
                 self.move_clicks = ViewportMouse(self)
             elif isinstance(point_command, PressPullPoints):
                 self.face_preview = OutlinePreview(self, point_command.face, "CadLinePressPullPreview")
+                self.move_snaps = MoveSnaps(view, point_command.document, ())
                 self.move_clicks = ViewportMouse(self)
             elif isinstance(point_command, ScalePoints):
                 self.scale_preview = OutlinePreview(self, point_command.world_shape, "CadLineScalePreview")
@@ -404,13 +414,14 @@ class PointerInput:
                 self.move_clicks = ViewportMouse(self)
                 if point_command.target is not None:
                     self.face_hint = FaceSnapHint(view, self.move_clicks.canvas)
-                if point_command.axis is None or point_command.target is not None:
-                    self.move_snaps = MoveSnaps(view, point_command.document, point_command.names,
-                                                face_target=point_command.target)
-                    if self.face_hint is not None:
-                        self.move_snaps.on_clear = self.face_hint.hide
-                    if point_command.last_point is None:
-                        self.move_snaps.resolve(view.getCursorPos(), None)
+                # Axis-constrained moves also accept references on the original
+                # geometry, whose preview copy is unpickable.
+                names = () if point_command.axis is not None and point_command.target is None else point_command.names
+                self.move_snaps = MoveSnaps(view, point_command.document, names, face_target=point_command.target)
+                if self.face_hint is not None:
+                    self.move_snaps.on_clear = self.face_hint.hide
+                if point_command.last_point is None:
+                    self.move_snaps.resolve(view.getCursorPos(), None)
                 self.ghost = (FaceMovePreview(self, point_command.target) if point_command.target is not None
                               else MovePreview(view, point_command.document, point_command.names))
             if track_perpendicular:
@@ -438,10 +449,19 @@ class PointerInput:
             if self.perpendicular is not None:
                 return self.perpendicular.resolve(screen, point, self.drawing_cursor.snap_point)
             return point
-        if self.face_preview is not None or self.extrusion_preview is not None:
+        if self.face_preview is not None:
+            base, normal = self.command.last_point, self.command.normal
+            snap = self.snap_target(screen, self.move_snaps)
+            if snap is not None:
+                return base + normal * (snap - base).dot(normal)
+            return point_on_normal(self, screen, base, normal)
+        if self.extrusion_preview is not None:
             return point_on_normal(self, screen, self.command.last_point, self.command.normal)
         if self.box_snaps is not None:
             return self.box_point(screen)
+        if isinstance(self.command, GizmoOriginPoints):
+            point = self.move_snaps.resolve(screen, None)
+            return point if point is not None else self.move_snaps.source_point(screen)
         if self.ghost is not None or self.scale_preview is not None:
             point = self.move_point(screen)
             if self.perpendicular is not None:
@@ -496,12 +516,19 @@ class PointerInput:
             return point
         return snapper.snap(screen, lastpoint=self.command.last_point, noTracker=True)
 
-    def move_point(self, screen):
+    def snap_target(self, screen, grips):
+        point = grips.resolve_target(screen)
+        if point is None and Gui.Snapper.isEnabled("Lock"):
+            xray = is_xray(self.view)
+            point = self.draft_point(screen, grips, xray)
+            return point if acquired_draft_snap(xray) else None
+        self.clear_native_marker()
+        return point
+
+    def move_point(self, screen, *, drag_origin=None):
         base = self.command.last_point
         self.snapped_point = None
         axis = getattr(self.command, "axis", None)
-        if axis is not None and self.move_snaps is None:
-            return self.axis_point(screen, base, axis)
         if self.scale_preview is not None and base is not None and self.move_snaps.names:
             # The pivot belongs to the source. Subsequent reference or target
             # points can snap to either the source or the surrounding model.
@@ -522,13 +549,19 @@ class PointerInput:
             self.face_hint.update(screen, kind)
         if target is not None:
             self.snapped_point = target
-            if axis is not None:
-                return base + axis * (target - base).dot(axis)
+            if axis is not None or isinstance(self.command, editing.EdgeMovePoints):
+                return base + self.command.displacement(target)
             if self.face_hint is not None and base is not None:
                 return self.command.target.snap_destination(base, target)
             return target
         if axis is not None:
-            return self.axis_point(screen, base, axis)
+            point = self.axis_point(screen, base, axis)
+            return point if drag_origin is None else base + (point - drag_origin)
+        if isinstance(self.command, editing.EdgeMovePoints):
+            point = self.edge_plane_point(screen)
+            if drag_origin is not None:
+                point = base + (point - drag_origin)
+            return base + self.command.displacement(point)
         if base is None:
             point = self.move_snaps.source_point(screen)
             return point if point is not None else snapper.getApparentPoint(*screen)
@@ -643,6 +676,11 @@ class PointerInput:
         normal = App.Vector(0, 0, 1) if abs(ray.z) > 0.05 else self.view.getViewDirection()
         return point + ray * ((base - point).dot(normal) / ray.dot(normal))
 
+    def edge_plane_point(self, screen):
+        point, ray = self.mouse_ray(screen)
+        normal = self.view.getViewDirection()
+        return point + ray * ((self.command.last_point - point).dot(normal) / ray.dot(normal))
+
     def press_move(self, screen):
         if isinstance(self.command, editing.MovePoints) and self.command.target is not None:
             tool = getattr(Gui.activeWorkbench(), "cartesian", None)
@@ -690,6 +728,9 @@ class PointerInput:
             self.drawing_cursor.hover(screen)
             return
         point = self.point(screen)
+        if isinstance(self.command, GizmoOriginPoints):
+            self.command.hover(point)
+            return
         if point is not None and self.command.last_point is not None:
             if self.extrusion_preview is not None:
                 self.mouse_height = self.command.height_at(point)
@@ -836,6 +877,10 @@ class SelectionInput:
     def prompt(self):
         if self.mode == "MOVE" and self.panel.selection_filter.currentData() == "Face":
             return "MOVE facce · Clicca una faccia o uno dei suoi snap · Per più pareti usa Alt+clic e Invio"
+        if self.mode == "MOVE" and self.panel.selection_filter.currentData() == "Edge":
+            return "MOVE spigolo · Seleziona un solo spigolo del solido e premi Invio"
+        if self.slice_plane is not None:
+            return f"SLICE · Piano {self.slice_plane} · Seleziona il solido e premi Invio"
         return SELECTION_PROMPTS[self.mode]
 
     def __init__(self, panel, mode, document, view, base_name=None):
@@ -844,6 +889,7 @@ class SelectionInput:
         self.document = document
         self.view = view
         self.base_name = base_name
+        self.slice_plane = None
         self.callbacks = []
         self.hover_name = None
         self.face_hit = None
@@ -855,7 +901,7 @@ class SelectionInput:
         self.watching_selection = False
         self.picked_point = None
         try:
-            if mode == "MOVE":
+            if mode == "MOVE" and panel.selection_filter.currentData() != "Edge":
                 self.move_clicks = ViewportMouse(self)
             elif mode in ("presspull", "scale", "edit"):
                 Gui.Selection.addObserver(self)
@@ -1178,9 +1224,7 @@ class CommandPanel(QtWidgets.QDockWidget):
         except (ValueError, RuntimeError, Part.OCCError) as error:
             self.report(str(error))
 
-    def start_axis_move(self, axis, drag_from=None):
-        from .cartesian import selection_center
-
+    def start_axis_move(self, axis, drag_from=None, *, base=None):
         try:
             self.require_document()
             document = App.ActiveDocument
@@ -1188,20 +1232,28 @@ class CommandPanel(QtWidgets.QDockWidget):
             if isinstance(current, editing.MovePoints) and current.target is not None:
                 target = current.target
                 base = current.last_point if current.last_point is not None else target.center
-                command = editing.MovePoints(document, base=base, axis=axis, target=target)
+                command = type(current)(document, base=base, axis=axis, target=target)
             elif self.selection_filter.currentData() == "Face":
                 target = face_targets(document)
-                command = editing.MovePoints(document, base=target.center, axis=axis, target=target)
+                command = editing.MovePoints(document, base=target.center if base is None else base,
+                                             axis=axis, target=target)
+            elif self.selection_filter.currentData() == "Edge":
+                target = edge_target(document)
+                if axis is not None and max(range(3), key=lambda i: abs(axis[i])) not in target.axes:
+                    raise ValueError("Scegli una freccia compatibile con le facce dello spigolo.")
+                command = editing.EdgeMovePoints(document, base=target.center if base is None else base,
+                                                 axis=axis, target=target)
             else:
                 objects = selected_objects(document, whole_bodies=True)
-                base = selection_center(objects)
+                if base is None:
+                    base = selection_center(objects)
                 if base is None or not objects:
                     return
                 command = editing.MovePoints(document, [obj.Name for obj in objects], base=base, axis=axis)
             self.stop_input()
             self.show()
             self.start_points(command)
-            if command.target is not None and drag_from is not None:
+            if drag_from is not None:
                 self.pointer.move_clicks.begin_axis_drag(drag_from)
             self.last_command = "MOVE"
             self.entry.setFocus()
@@ -1210,6 +1262,20 @@ class CommandPanel(QtWidgets.QDockWidget):
 
     def report(self, text):
         self.history.appendPlainText(text)
+
+    def delete_faces(self):
+        if self.selection_filter.currentData() != "Face":
+            return
+        try:
+            self.require_document()
+            if (self.point_command or self.selection or self.fillet or self.measure_menu
+                    or Gui.activeDocument().getInEdit() or Gui.Control.activeDialog()):
+                raise ValueError("Completa il comando in corso oppure esci con Esc per eliminare le facce.")
+            results = delete_selected_faces(App.ActiveDocument)
+            Gui.Selection.clearSelection()
+            self.report(f"Elimina facce · Oggetti modificati: {len(results)}")
+        except (ValueError, RuntimeError, Part.OCCError) as error:
+            self.report(str(error))
 
     def edited_height(self, text):
         if self.pointer is not None and self.pointer.extrusion_preview is not None:
@@ -1248,6 +1314,11 @@ class CommandPanel(QtWidgets.QDockWidget):
                 return
             if self.selection:
                 if text:
+                    if self.selection.mode in SLICE_SELECTION_MODES:
+                        plane = slicing.plane_name(text)
+                        if plane is not None:
+                            self.choose_slice_plane(self.selection, plane)
+                            return
                     raise ValueError("Completa la selezione con Invio oppure esci con Esc.")
                 self.confirm_selection()
                 return
@@ -1295,6 +1366,13 @@ class CommandPanel(QtWidgets.QDockWidget):
                 if argument:
                     raise ValueError("Premi Invio dopo EXTRUDE, poi inserisci l'altezza quando richiesta.")
                 self.start_with_preselection("EXTRUDE", "extrude")
+            elif command == "SLICE" and argument.strip():
+                plane = slicing.plane_name(argument)
+                if plane is None:
+                    raise ValueError("Usa SLICE seguito da XY, XZ o YZ per scegliere il piano.")
+                self.start_selection("slice")
+                self.last_command = "SLICE"
+                self.choose_slice_plane(self.selection, plane)
             elif command in ("EDIT", "PRESSPULL", "3DROTATE", "SLICE", "SCALE", "SC", "COPYFACE", "EXPLODE", "X"):
                 if command == "SC":
                     command = "SCALE"
@@ -1449,9 +1527,36 @@ class CommandPanel(QtWidgets.QDockWidget):
         self.update_prompt()
         self.report(SELECTION_PROMPTS[mode])
 
+    def choose_slice_plane(self, stage, plane):
+        if stage.document != App.ActiveDocument:
+            self.stop_input()
+            raise ValueError("Il documento attivo è cambiato. Ripeti SLICE.")
+        if stage.mode == "slice_region" and stage.base_name:
+            source = stage.document.getObject(stage.base_name)
+            if source is not None:
+                self.position_slice_plane(stage, source, plane)
+                return
+        stage.mode = "slice_solid"
+        stage.base_name = None
+        stage.slice_plane = plane
+        self.update_prompt()
+        self.confirm_selection()
+
+    def position_slice_plane(self, stage, source, plane):
+        command = slicing.SlicePlanePoints(stage.document, source, plane)
+        self.stop_input()
+        self.start_points(command)
+        self.pointer.drawing_cursor.draw(None)
+        self.entry.setFocus()
+
     def confirm_slice(self, stage):
         document = stage.document
         objects = selected_objects(document)
+        if stage.slice_plane is not None:
+            if len(objects) != 1:
+                raise ValueError("Per il taglio con un piano seleziona un solo solido.")
+            self.position_slice_plane(stage, objects[0], stage.slice_plane)
+            return
         if len(objects) == 1 and stage.base_name:
             first = document.getObject(stage.base_name)
             if first is None:
@@ -1559,7 +1664,7 @@ class CommandPanel(QtWidgets.QDockWidget):
                 self.select_result(members)
                 self.entry.setFocus()
                 return
-            if command.mode in ("slice", "slice_region", "slice_solid"):
+            if command.mode in SLICE_SELECTION_MODES:
                 self.confirm_slice(command)
                 return
             if command.mode == "presspull":
@@ -1648,6 +1753,8 @@ class CommandPanel(QtWidgets.QDockWidget):
         if completed:
             if isinstance(self.point_command, ExtrusionPoints):
                 self.select_result(self.point_command.solids)
+            if isinstance(self.point_command, slicing.SlicePlanePoints):
+                self.select_result(self.point_command.pieces)
             if getattr(self.point_command, "command", "") == "COPYFACE":
                 self.select_result(self.point_command.created_objects)
             if getattr(self.point_command, "command", "") == "POLYREG":
@@ -1661,8 +1768,13 @@ class CommandPanel(QtWidgets.QDockWidget):
         else:
             if self.pointer.perpendicular is not None:
                 self.pointer.perpendicular.sync_base()
-            if self.pointer.drawing_cursor is not None:
-                self.pointer.drawing_cursor.draw(None)
+            cursor = self.pointer.drawing_cursor
+            if cursor is not None:
+                if cursor.screen is not None and (isinstance(self.point_command, slicing.SlicePlanePoints)
+                        or self.point_command.command == "CYLINDER" and self.point_command.stage == "radius"):
+                    cursor.refresh()
+                else:
+                    cursor.draw(None)
             elif getattr(self.point_command, "command", "") == "POLYREG":
                 self.pointer.show_preview(self.point_command.preview(None))
             else:
@@ -1671,7 +1783,7 @@ class CommandPanel(QtWidgets.QDockWidget):
                 self.pointer.scale_preview.scale(None, None)
             self.update_prompt()
             self.report(self.point_command.prompt)
-            if isinstance(self.pointer.dimensions, BoxDimensions):
+            if isinstance(self.pointer.dimensions, (BoxDimensions, LineDimensions)):
                 self.pointer.dimensions.sync_stage()
 
     def accept_click(self, pointer, point):

@@ -1,4 +1,4 @@
-"""Interactive solids with horizontal bases and dimensions in millimetres."""
+"""Interactive solids with dimensions in millimetres."""
 
 import math
 import re
@@ -6,7 +6,7 @@ import re
 import FreeCAD as App
 import Part
 
-from .drawing import TOLERANCE, coordinates, number
+from .drawing import BOX_AXES, TOLERANCE, coordinates, number
 from .editing import transaction
 
 
@@ -20,6 +20,7 @@ ALIASES = {
 X = App.Vector(1, 0, 0)
 Y = App.Vector(0, 1, 0)
 Z = App.Vector(0, 0, 1)
+_AXES = (X, Y, Z)
 
 
 def _ring(center, radius, count=48, angle=0, u=X, v=Y):
@@ -38,6 +39,7 @@ class PrimitivePoints:
         self.document = document
         self.origin = None
         self.stage = "origin"
+        self.base_plane = "XY"
         self.choosing_sides = False
         self.side_count = 4
         self.angle = 0.0
@@ -56,6 +58,10 @@ class PrimitivePoints:
     @property
     def height_origin(self):
         return self.last_point if self.stage == "height" else None
+
+    @property
+    def height_axis(self):
+        return _AXES[BOX_AXES[self.base_plane][2]]
 
     @property
     def prompt(self):
@@ -85,9 +91,12 @@ class PrimitivePoints:
         elif stage == "tube":
             request = "Raggio del tubo in mm o punto sulla superficie"
         else:
-            request = "Altezza lungo Z in mm o punto di quota"
+            axis = "XYZ"[BOX_AXES[self.base_plane][2]]
+            request = f"Altezza lungo {axis} in mm o punto di quota"
             if self.command == "CONE":
                 request += " (T per il raggio superiore)"
+        if self.command == "CYLINDER" and stage in ("origin", "radius"):
+            request = f"Base {self.base_plane} · {request} · XY/XZ/YZ per cambiare piano"
         return f"{self.command} · {request}"
 
     def feed(self, text):
@@ -102,6 +111,11 @@ class PrimitivePoints:
             return False
         if not option:
             return False
+        if self.command == "CYLINDER" and self.stage in ("origin", "radius") and len(option) == 2:
+            plane = "".join(sorted(option))
+            if plane in BOX_AXES:
+                self.base_plane = plane
+                return False
         if self.command == "PYRAMID" and self.stage in ("origin", "radius") and option in ("L", "LATI", "S", "SIDES"):
             self.choosing_sides = True
             return False
@@ -134,13 +148,14 @@ class PrimitivePoints:
             return False
         if self.stage == "depth":
             return self._size(delta.y)
+        a, b, normal = BOX_AXES[self.base_plane]
         if self.stage == "height":
-            return self._size(delta.z)
-        radial = math.hypot(delta.x, delta.y)
+            return self._size(delta[normal])
+        radial = math.hypot(delta[a], delta[b])
         if self.stage == "tube":
             return self._size(math.hypot(radial - self.radius, delta.z))
         if self.stage == "radius":
-            self.angle = math.atan2(delta.y, delta.x)
+            self.angle = math.atan2(delta[b], delta[a])
         return self._size(radial)
 
     def _size(self, value):
@@ -193,7 +208,10 @@ class PrimitivePoints:
                         solid = doc.addObject("Part::Cone", "Cone")
                         solid.Radius1, solid.Radius2 = self.radius, self.top_radius
                     solid.Height = abs(dimension)
-                    solid.Placement = App.Placement(self.origin, App.Rotation(X, 180 if dimension < 0 else 0))
+                    a, b, _ = BOX_AXES[self.base_plane]
+                    direction = -self.height_axis if dimension < 0 else self.height_axis
+                    rotation = App.Rotation(_AXES[a], _AXES[b], direction, "ZXY")
+                    solid.Placement = App.Placement(self.origin, rotation)
                 doc.recompute()
                 shape = solid.Shape
                 if shape.isNull() or len(shape.Solids) != 1 or not shape.isValid() or shape.Volume <= 0:
@@ -245,14 +263,16 @@ class PrimitivePoints:
                 return (base,)
             lift = Z * delta.z
             return base, (a, a + lift, d), (b, b + lift, c), (a + lift, b + lift)
-        radial = math.hypot(delta.x, delta.y)
+        a, b, normal = BOX_AXES[self.base_plane]
+        u, v = _AXES[a], _AXES[b]
+        radial = math.hypot(delta[a], delta[b])
         radius = radial / (2 if self.diameter else 1) if self.stage == "radius" else self.radius
         if radius <= TOLERANCE:
             return ()
         polygon = self.command == "PYRAMID"
         count = self.side_count if polygon else 48
-        angle = math.atan2(delta.y, delta.x) if self.stage == "radius" else self.angle
-        base = _ring(self.origin, radius, count, angle)
+        angle = math.atan2(delta[b], delta[a]) if self.stage == "radius" else self.angle
+        base = _ring(self.origin, radius, count, angle, u, v)
         if self.stage == "radius":
             return base, (self.origin, base[0])
         if self.command == "TORUS":
@@ -264,9 +284,9 @@ class PrimitivePoints:
             return (_ring(self.origin, radius - tube), _ring(self.origin, radius + tube), *meridians)
         if self.stage == "top":
             return base, _ring(self.origin, radial)
-        top = self.origin + Z * delta.z
+        top = self.origin + self.height_axis * delta[normal]
         tip_radius = radius if self.command == "CYLINDER" else self.top_radius
-        upper = _ring(top, tip_radius, count, angle) if tip_radius else ()
+        upper = _ring(top, tip_radius, count, angle, u, v) if tip_radius else ()
         stride = 1 if polygon else count // 4
         sides = [(base[i], upper[i] if upper else top) for i in range(0, count, stride)]
         return (base, upper, *sides) if upper else (base, *sides)

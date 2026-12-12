@@ -2,8 +2,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import FreeCAD as App
+from PySide import QtCore
 
 from cad_command_line import selection_cycling as cycling
+from cad_command_line.selection_filter import AltClickSelection
 
 
 class CyclingTests(unittest.TestCase):
@@ -90,3 +92,17 @@ class CyclingTests(unittest.TestCase):
                 cycling.set_mode("1")
             self.assertEqual(cycling.mode(), 0)
             self.assertEqual(cycling.set_mode("2"), 2)
+
+    def test_face_move_and_alt_click_use_direct_picking(self):
+        picker, event = Mock(), Mock()
+        picker.panel.selection_filter.currentData.return_value = "Face"
+        picker.idle_selection.return_value = False
+        picker.panel.selection.mode = "MOVE"
+        event.modifiers.return_value = QtCore.Qt.KeyboardModifier.NoModifier
+        with patch.object(cycling, "mode", return_value=2), patch.object(cycling, "candidates") as candidates:
+            self.assertIsNone(AltClickSelection.ambiguous_pick(picker, self.view, Mock(), event))
+            picker.panel.selection = None
+            picker.idle_selection.return_value = True
+            event.modifiers.return_value = QtCore.Qt.KeyboardModifier.AltModifier
+            self.assertIsNone(AltClickSelection.ambiguous_pick(picker, self.view, Mock(), event))
+            candidates.assert_not_called()

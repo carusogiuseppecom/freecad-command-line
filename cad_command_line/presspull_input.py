@@ -15,7 +15,7 @@ class PressPullPoints:
     command = "PRESSPULL"
     project_to_xy = False
     result = ""
-    prompt = "PRESSPULL · Distanza in mm (+ verso la normale, − in senso opposto), oppure clicca"
+    prompt = "PRESSPULL · Distanza in mm (+ verso la normale, − in senso opposto) · Clicca anche con snap"
 
     def __init__(self, document, source, face_name, picked_point=None):
         self.document = document

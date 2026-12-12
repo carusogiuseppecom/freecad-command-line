@@ -4,7 +4,7 @@ import unittest
 import FreeCAD as App
 import Part
 
-from cad_command_line.face_geometry import move_faces
+from cad_command_line.face_geometry import delete_faces, move_faces
 
 
 V = App.Vector
@@ -97,3 +97,22 @@ class FaceGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(moved.Volume, compound.Volume)
         with self.assertRaises(ValueError):
             move_faces(compound, [face[0], f"Face{len(compound.Faces)}"], V(1, 0, 0))
+
+    def test_delete_blind_and_through_holes_preserves_unselected_hole(self):
+        blind = Part.makeCylinder(2, 4, V(15, 8, 2))
+        remaining = Part.makeCylinder(2, 6, V(22, 8, 0))
+        original = self.plate.cut([self.hole, blind, remaining]).Solids[0]
+        remove = face_names(original, lambda f: isinstance(f.Surface, Part.Cylinder) and f.CenterOfMass.x < 20)
+        result = delete_faces(original, remove)
+        self.assertTrue(result.isValid() and result.isClosed())
+        self.assertAlmostEqual(result.Volume, self.plate.Volume - remaining.Volume)
+        self.assertTrue(inside(result, 8, 8, 4) and inside(result, 15, 8, 4))
+        self.assertFalse(inside(result, 22, 8, 4))
+
+    def test_delete_open_face_and_reject_an_unhealable_solid_face(self):
+        shell = Part.makeShell(self.plate.Faces[:3])
+        result = delete_faces(shell, ["Face1"])
+        self.assertTrue(result.isValid())
+        self.assertEqual(len(result.Faces), 2)
+        with self.assertRaises(ValueError):
+            delete_faces(self.plate, ["Face1"])

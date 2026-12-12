@@ -20,6 +20,7 @@ def mouse(kind, button=B.NoButton, buttons=B.NoButton, modifiers=K.NoModifier):
     event.button.return_value = button
     event.buttons.return_value = buttons
     event.modifiers.return_value = modifiers
+    event.position.return_value = QtCore.QPointF(120, 84)
     event.globalPosition.return_value = QtCore.QPointF(120, 84)
     return event
 
@@ -37,10 +38,12 @@ class NavigationTest(unittest.TestCase):
     def setUp(self):
         self.canvas = Mock(spec=QtWidgets.QWidget)
         self.canvas.inherits.return_value = True
+        self.canvas.devicePixelRatioF.return_value = 1.5
         self.handler = Mock()
         self.handler.drag = None
         self.view = self.handler.parent().getActiveWindow()
         self.view.graphicsView.return_value = self.canvas
+        self.view.getSize.return_value = (1200, 900)
 
     def send(self, event, watched=None):
         return WorkbenchOrbit.eventFilter(self.handler, watched or self.canvas, event)
@@ -48,6 +51,11 @@ class NavigationTest(unittest.TestCase):
     def start_orbit(self):
         self.assertTrue(self.send(mouse(T.MouseButtonPress, B.MiddleButton, B.MiddleButton, K.ShiftModifier)))
         self.assertIsNotNone(self.handler.drag)
+
+    def test_middle_press_picks_once_at_the_hidpi_cursor_position(self):
+        self.start_orbit()
+        self.assertTrue(self.send(mouse(T.MouseMove, buttons=B.MiddleButton)))
+        self.handler.pivot.assert_called_once_with(self.view, (180, 773))
 
     def test_middle_press_starts_fresh_pan_after_lost_release(self):
         self.start_orbit()

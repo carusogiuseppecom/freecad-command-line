@@ -1,8 +1,10 @@
+import math
+
 import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from .drawing import number
+from .drawing import TOLERANCE, number
 
 
 class OrthoMode(QtCore.QObject):
@@ -16,7 +18,7 @@ class OrthoMode(QtCore.QObject):
     def GetResources(self):
         return {
             "MenuText": "Orto",
-            "ToolTip": "Vincola linee e spostamenti agli assi e le rotazioni 3D a scatti di 90° (F8)",
+            "ToolTip": "Orto (F8) · Assi per linee e oggetti, perpendicolare per spigoli, scatti di 90° per rotazioni 3D",
             "Pixmap": "Draft_Snap_Ortho",
             "Accel": "F8",
             "Checkable": self.enabled,
@@ -107,24 +109,7 @@ class DimensionInput(QtCore.QObject):
     def focus_next(self, host, current, direction):
         command = self.pointer.command
         if self.frame is None:
-            self.frame = QtWidgets.QFrame(host)
-            self.frame.setObjectName("CadLineDimensions")
-            self.frame.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
-            self.frame.setAutoFillBackground(True)
-            layout = QtWidgets.QHBoxLayout(self.frame)
-            layout.setContentsMargins(5, 3, 5, 3)
-            layout.setSpacing(5)
-            for label in command.side_labels:
-                layout.addWidget(QtWidgets.QLabel(label, self.frame))
-                edit = QtWidgets.QLineEdit(self.frame)
-                edit.setAccessibleName(f"{label} in mm")
-                edit.setFixedWidth(edit.fontMetrics().horizontalAdvance("00000,000") + 12)
-                edit.textEdited.connect(self.update_preview)
-                layout.addWidget(edit)
-                self.edits.append(edit)
-            layout.addWidget(QtWidgets.QLabel("mm", self.frame))
-            self.frame.destroyed.connect(self.forget_frame)
-            self.frame.adjustSize()
+            self.make_frame(host, [(label, "mm") for label in command.side_labels], shared_unit="mm")
             self.position_frame(host)
             self.frame.show()
             self.frame.raise_()
@@ -140,6 +125,29 @@ class DimensionInput(QtCore.QObject):
             index = min(1, len(available) - 1)
         available[index].setFocus()
         available[index].selectAll()
+
+    def make_frame(self, host, fields, *, shared_unit=None):
+        self.frame = QtWidgets.QFrame(host)
+        self.frame.setObjectName("CadLineDimensions")
+        self.frame.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        self.frame.setAutoFillBackground(True)
+        layout = QtWidgets.QHBoxLayout(self.frame)
+        layout.setContentsMargins(5, 3, 5, 3)
+        layout.setSpacing(5)
+        for label, unit in fields:
+            layout.addWidget(QtWidgets.QLabel(label, self.frame))
+            edit = QtWidgets.QLineEdit(self.frame)
+            edit.setAccessibleName(f"{label} in {'gradi' if unit == '°' else unit}")
+            edit.setFixedWidth(edit.fontMetrics().horizontalAdvance("00000,000") + 12)
+            edit.textEdited.connect(self.update_preview)
+            layout.addWidget(edit)
+            self.edits.append(edit)
+            if shared_unit is None:
+                layout.addWidget(QtWidgets.QLabel(unit, self.frame))
+        if shared_unit is not None:
+            layout.addWidget(QtWidgets.QLabel(shared_unit, self.frame))
+        self.frame.destroyed.connect(self.forget_frame)
+        self.frame.adjustSize()
 
     def position_frame(self, host):
         position = host.mapFromGlobal(QtGui.QCursor.pos())
@@ -196,3 +204,101 @@ class DimensionInput(QtCore.QObject):
         if self.frame is not None:
             self.frame.hide()
             self.frame.deleteLater()
+
+
+class LineDimensions(DimensionInput):
+    """Live length and XY azimuth, with typed values locking either measurement."""
+
+    def sync_stage(self):
+        if not self.pointer.active():
+            return
+        self.point = self.pointer.command.last_point
+        if self.point is None or ortho_mode.enabled:
+            if self.frame is not None:
+                if any(edit.hasFocus() for edit in self.edits):
+                    self.pointer.panel.entry.setFocus()
+                self.frame.hide()
+            return
+        host = self.pointer.view.graphicsView()
+        if self.frame is None:
+            self.make_frame(host, (("Lunghezza", "mm"), ("Angolo", "°")))
+        for edit in self.edits:
+            edit.clear()
+        self.update_placeholders()
+        self.position_frame(host)
+        self.frame.show()
+        self.frame.raise_()
+
+    def eventFilter(self, watched, event):
+        if ortho_mode.enabled or self.frame is None or self.frame.isHidden():
+            return False
+        return super().eventFilter(watched, event)
+
+    def focus_next(self, host, current, direction):
+        super().focus_next(host, current, direction)
+        self.update_preview()
+
+    def position_frame(self, host):
+        x, y = self.pointer.view.getPointOnScreen(self.point)
+        canvas = self.pointer.move_clicks.canvas
+        ratio = canvas.devicePixelRatioF()
+        position = canvas.mapTo(host, QtCore.QPoint(round(x / ratio), canvas.height() - 1 - round(y / ratio)))
+        offset = position + QtCore.QPoint(16, 20)
+        self.frame.move(max(0, min(offset.x(), host.width() - self.frame.width())),
+                        max(0, min(offset.y(), host.height() - self.frame.height())))
+
+    def update_placeholders(self):
+        delta = self.point - self.pointer.command.last_point
+        horizontal = math.hypot(delta.x, delta.y)
+        azimuth = math.degrees(math.atan2(delta.y, delta.x)) % 360 if horizontal > TOLERANCE else None
+        self.edits[0].setPlaceholderText(f"{delta.Length:.8g}")
+        self.edits[1].setPlaceholderText(f"{azimuth:.8g}" if azimuth is not None else "—")
+
+    def destination(self, point):
+        if self.frame is None or self.frame.isHidden():
+            return point
+        length_text, angle_text = (edit.text().strip() for edit in self.edits)
+        if not length_text and not angle_text:
+            return point
+        start = self.pointer.command.last_point
+        delta = point - start
+        length = number(length_text.replace(",", ".")) if length_text else delta.Length
+        if length < 0:
+            raise ValueError("La lunghezza deve essere positiva.")
+        if not angle_text:
+            direction = delta / delta.Length if delta.Length > TOLERANCE else App.Vector(1, 0, 0)
+            return start + direction * length
+        angle = math.radians(number(angle_text.replace(",", ".")) % 360)
+        return start + App.Vector(length * math.cos(angle), length * math.sin(angle), 0)
+
+    def move(self, point):
+        self.point = point
+        if self.frame is None or self.frame.isHidden() or point is None:
+            return point
+        self.update_placeholders()
+        if not any(edit.hasFocus() for edit in self.edits):
+            self.position_frame(self.frame.parentWidget())
+        try:
+            return self.destination(point)
+        except ValueError:
+            return point
+
+    def update_preview(self, *_):
+        if self.point is None:
+            return
+        try:
+            point = self.destination(self.point)
+        except ValueError:
+            return
+        self.pointer.command.aim(point)
+        self.pointer.drawing_cursor.draw(point)
+
+    def submit(self):
+        if self.point is None:
+            return
+        try:
+            point = self.destination(self.point)
+        except ValueError as error:
+            self.pointer.panel.report(str(error))
+            return
+        self.pointer.panel.accept_click(self.pointer, point)

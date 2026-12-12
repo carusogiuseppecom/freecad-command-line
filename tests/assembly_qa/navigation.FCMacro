@@ -64,8 +64,9 @@ def check_viewport(document, record):
         ratio = canvas.devicePixelRatioF()
         return QtCore.QPoint(round(x / ratio), round((view.getSize()[1] - y - 1) / ratio))
 
-    def drag(modifiers, offset):
-        start = canvas.rect().center()
+    def drag(modifiers, offset, start=None):
+        if start is None:
+            start = canvas.rect().center()
         middle = qt.MouseButton.MiddleButton
         QtTest.QTest.mousePress(canvas, middle, modifiers, start)
         for i in range(1, 5):
@@ -101,6 +102,60 @@ def check_viewport(document, record):
         finally:
             document.Origin.Visibility = False
         return f"assembly {pivot}; Bucket {selected}"
+
+    def orbit_at_cursor():
+        visible = document.Assembly.Visibility
+        control = grid.grid_control
+        grid_visible = bool(control.overlay and control.overlay.grid.Visible)
+        document.Assembly.Visibility = False
+        source = document.addObject("Part::Box", "OrbitDefinition")
+        source.Length, source.Width, source.Height = 30, 20, 12
+        container = document.addObject("App::Part", "OrbitContainer")
+        container.Placement = App.Placement(App.Vector(90, 30, 10), App.Rotation(App.Vector(0, 0, 1), 27))
+        instance = container.newObject("App::Link", "OrbitInstance")
+        instance.LinkedObject = source
+        instance.Placement.Base = App.Vector(25, 10, 5)
+        source.Visibility = False
+        other = document.addObject("Part::Box", "OrbitSelected")
+        other.Placement.Base = App.Vector(-50, -20, 0)
+        document.recompute()
+        try:
+            frame(view.viewAxonometric)
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(other)
+            center = shape_of(instance).BoundBox.Center
+            screen = tuple(view.getPointOnScreen(center))
+            hit = view.getObjectInfo(screen)
+            assert hit and (WorkbenchOrbit.pivot(view, screen) - center).Length < 1e-6, hit
+
+            selected = shape_of(other).BoundBox.Center
+            selected_screen = scene_pixel(view.getPointOnScreen(selected))
+            start = scene_pixel(screen)
+            drag(qt.KeyboardModifier.ShiftModifier, QtCore.QPoint(11, 6), start)
+            assert (scene_pixel(view.getPointOnScreen(center)) - start).manhattanLength() <= 2
+            assert (scene_pixel(view.getPointOnScreen(selected)) - selected_screen).manhattanLength() > 5
+            assert Gui.Selection.getSelection() == [other]
+
+            control.Activated(1)
+            wait(70)
+            empty = QtCore.QPoint(30, canvas.height() - 30)
+            ratio = canvas.devicePixelRatioF()
+            background = round(empty.x() * ratio), view.getSize()[1] - 1 - round(empty.y() * ratio)
+            assert control.overlay.grid.Visible and not view.getObjectInfo(background)
+            assert (WorkbenchOrbit.pivot(view, background) - selected).Length < 1e-6
+            selected_screen = scene_pixel(view.getPointOnScreen(selected))
+            drag(qt.KeyboardModifier.ShiftModifier, QtCore.QPoint(9, -5), empty)
+            assert (scene_pixel(view.getPointOnScreen(selected)) - selected_screen).manhattanLength() <= 2
+            return "Pointer orbit used the displayed Link; on the grid the selection remained the pivot"
+        finally:
+            if not grid_visible:
+                control.Activated(0)
+            Gui.Selection.clearSelection()
+            for obj in (instance, container, source, other):
+                document.removeObject(obj.Name)
+            document.Assembly.Visibility = visible
+            document.recompute()
+            frame(view.viewAxonometric)
 
     def pan_zoom():
         center = shape_of(document.Assembly).BoundBox.Center
@@ -173,6 +228,416 @@ def check_viewport(document, record):
         assert cartesian.gizmo.isVisible() and len(list(cartesian.gizmo.segments())) == 3
         Gui.Selection.clearSelection()
         return "displayed instance Bucket; XYZ gizmo"
+
+    def selection_toolbar():
+        def action(name):
+            return next(action for toolbar in win.findChildren(QtWidgets.QToolBar)
+                        for action in toolbar.actions() if action.objectName() == name)
+
+        native_name = "Part_SelectFilter"
+        assert not action(native_name).isVisible()
+        assert action("CadLine_SelectionFilter").isVisible()
+        probe = document.addObject("Part::Box", "SelectionToolbarProbe")
+        document.recompute()
+        try:
+            Gui.Selection.clearSelection()
+            Gui.activateWorkbench("PartWorkbench")
+            wait(100)
+            assert action(native_name).isVisible()
+            assert all(item.isVisible() for item in Gui.Command.get(native_name).getAction())
+            Gui.runCommand("Part_EdgeSelection")
+            Gui.Selection.addSelection(document.Name, probe.Name, "Face1", 0, 0, 0)
+            assert not Gui.Selection.hasSelection(document.Name)
+
+            Gui.activateWorkbench("CommandLineWorkbench")
+            wait(100)
+            assert not action(native_name).isVisible()
+            assert not any(item.isVisible() for item in Gui.Command.get(native_name).getAction())
+            assert panel.selection_filter.currentData() == ""
+            canvas.setFocus()
+            QtTest.QTest.keyClick(canvas, qt.Key.Key_E)
+            QtTest.QTest.keyClick(canvas, qt.Key.Key_S)
+            Gui.Selection.addSelection(document.Name, probe.Name, "Face1", 0, 0, 0)
+            assert Gui.Selection.hasSelection(document.Name)
+            face_action = Gui.Command.get("CadLine_SelectionFilter").getAction()[3]
+            for _ in range(10):
+                if face_action.isEnabled():
+                    break
+                wait(40)
+            assert face_action.isEnabled()
+            panel.selection_filter.choose("Face")
+            assert panel.selection_filter.currentData() == "Face"
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(document.Name, probe.Name, "Edge1", 0, 0, 0)
+            assert not Gui.Selection.hasSelection(document.Name), [
+                (item.ObjectName, item.SubElementNames) for item in Gui.Selection.getSelectionEx(document.Name, 0)]
+            Gui.Selection.addSelection(document.Name, probe.Name, "Face1", 0, 0, 0)
+            assert Gui.Selection.hasSelection(document.Name)
+            return "The add-on selector is exclusive, and Part restores its selector"
+        finally:
+            Gui.activateWorkbench("CommandLineWorkbench")
+            panel.selection_filter.choose("")
+            Gui.Selection.clearSelection()
+            document.removeObject(probe.Name)
+            document.recompute()
+
+    def presspull_icon():
+        action, = Gui.Command.get("CadLine_PRESSPULL").getAction()
+        toolbar = next(bar for bar in win.findChildren(QtWidgets.QToolBar) if bar.windowTitle() == "Profili e solidi")
+        assert action in toolbar.actions() and not action.icon().pixmap(24, 24).isNull()
+        return "PRESSPULL action and icon in Profili e solidi"
+
+    def delete_face_shortcut():
+        v = App.Vector
+        part = document.addObject("Part::Feature", "FaceDeletionProbe")
+        name = part.Name
+        raw = Part.makeBox(30, 20, 6)
+        part.Shape = raw.cut([Part.makeCylinder(2, 6, v(8, 8, 0)), Part.makeCylinder(2, 4, v(18, 8, 2))])
+        document.recompute()
+        native, = Gui.Command.get("Std_Delete").getAction()
+
+        def wall(x):
+            index = next(i for i, face in enumerate(part.Shape.Faces, 1)
+                         if isinstance(face.Surface, Part.Cylinder) and abs(face.CenterOfMass.x - x) < 1e-7)
+            Gui.Selection.addSelection(part, f"Face{index}")
+
+        try:
+            Gui.Selection.clearSelection()
+            panel.selection_filter.choose("Face")
+            wait(70)
+            action = Gui.activeWorkbench().alt_selection.face_delete
+            assert not native.isVisible() and any(isinstance(widget, QtWidgets.QMenu)
+                                                    for widget in action.associatedObjects())
+            wall(8)
+            old_volume = part.Shape.Volume
+            panel.entry.setFocus()
+            panel.entry.setText("ab")
+            panel.entry.setCursorPosition(0)
+            QtTest.QTest.keyClick(panel.entry, qt.Key.Key_Delete)
+            assert panel.entry.text() == "b" and part.Shape.Volume == old_volume
+            panel.entry.clear()
+            canvas.setFocus()
+            QtTest.QTest.keyClick(canvas, qt.Key.Key_Delete)
+            wait(80)
+            assert document.getObject(name) == part
+            assert part.Shape.isInside(v(8, 8, 4), 1e-7, False)
+            assert not part.Shape.isInside(v(18, 8, 4), 1e-7, False)
+            wall(18)
+            action.trigger()
+            assert document.getObject(name) == part and part.Shape.isValid()
+            assert abs(part.Shape.Volume - raw.Volume) < 1e-7
+            panel.selection_filter.choose("")
+            assert native.isVisible() and not action.associatedObjects()
+            return "Delete closed only the selected through hole; the Edit item closed the blind hole"
+        finally:
+            Gui.Selection.clearSelection()
+            panel.selection_filter.choose("")
+            panel.entry.clear()
+            if document.getObject(name) is not None:
+                document.removeObject(name)
+            document.recompute()
+
+    def gizmo_origin():
+        tool = Gui.activeWorkbench().cartesian
+        previous_snaps = Gui.Snapper.active_snaps[:]
+        visible = document.Assembly.Visibility
+        box = document.addObject("Part::Box", "GizmoBox")
+        other = document.addObject("Part::Box", "GizmoOther")
+        box.Length, box.Width, box.Height = 100, 80, 40
+        other.Placement.Base = App.Vector(160, 0, 0)
+        document.Assembly.Visibility = False
+        document.recompute()
+
+        def click(point):
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier,
+                                    scene_pixel(view.getPointOnScreen(point)))
+            wait(90)
+
+        def y_handle():
+            tool.refresh()
+            _, center, unit, reach, _ = next(s for s in tool.gizmo.segments() if s[0][0] == "Y")
+            return canvas.mapFromGlobal(tool.gizmo.mapToGlobal(center + unit * (reach - 6))).toPoint()
+
+        def click_y():
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, y_handle())
+            wait(90)
+
+        try:
+            frame(view.viewAxonometric)
+            panel.selection_filter.choose("")
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(box)
+            Gui.Snapper.active_snaps = ["Lock", "Endpoint"]
+            wait(100)
+            center = box.Shape.BoundBox.Center
+            old_pose = box.Placement
+            click(center)
+            assert panel.point_command and panel.point_command.command == "GIZMOORIGIN"
+            unrelated = min((v.Point for v in other.Shape.Vertexes), key=view.getViewDirection().dot)
+            click(unrelated)
+            assert panel.point_command and tool.origin is None
+            vertex = min((v.Point for v in box.Shape.Vertexes), key=view.getViewDirection().dot)
+            pixel = scene_pixel(view.getPointOnScreen(vertex)) + QtCore.QPoint(1, 0)
+            hover = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, QtCore.QPointF(pixel),
+                                      QtCore.QPointF(canvas.mapToGlobal(pixel)), qt.MouseButton.NoButton,
+                                      qt.MouseButton.NoButton, qt.KeyboardModifier.NoModifier)
+            QtWidgets.QApplication.sendEvent(canvas, hover)
+            wait(90)
+            preview = panel.point_command.preview_point
+            assert preview == vertex, (preview, vertex, panel.pointer.move_snaps.winner_kind)
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, pixel)
+            wait(90)
+            assert panel.point_command is None and tool.origin == vertex
+            assert box.Placement == old_pose and Gui.Selection.getSelection() == [box]
+            click(vertex)
+            QtTest.QTest.keyClick(panel.entry, qt.Key.Key_Escape)
+            assert panel.point_command is None and tool.origin == vertex
+            click_y()
+            assert panel.point_command.axis == App.Vector(0, 1, 0) and panel.point_command.last_point == vertex
+            original = next(v.Point for v in box.Shape.Vertexes if v.Point.y != vertex.y and v.Point.x != vertex.x)
+            view_styles.set_style(view, "xray")
+            wait(80)
+            pointer = panel.pointer
+            screen = tuple(view.getPointOnScreen(original))
+            projected = pointer.point(screen)
+            assert pointer.snapped_point == original and box.Placement == old_pose
+            assert projected == App.Vector(vertex.x, original.y, vertex.z)
+            click(original)
+            assert panel.point_command is None and tool.origin is None
+            assert box.Placement.Base == old_pose.Base + App.Vector(0, original.y - vertex.y, 0)
+
+            Gui.Selection.addSelection(box)
+            start_pose = box.Placement
+            current_center = box.Shape.BoundBox.Center
+            QtTest.QTest.mousePress(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, y_handle())
+            wait(70)
+            assert panel.pointer.move_clicks.axis_press is not None
+            screen = tuple(view.getPointOnScreen(unrelated))
+            destination = scene_pixel(screen)
+            drag_event = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, QtCore.QPointF(destination),
+                                           QtCore.QPointF(canvas.mapToGlobal(destination)), qt.MouseButton.NoButton,
+                                           qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier)
+            QtWidgets.QApplication.sendEvent(canvas, drag_event)
+            wait(70)
+            assert panel.pointer.snapped_point == unrelated and box.Placement == start_pose
+            QtTest.QTest.mouseRelease(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, destination)
+            wait(90)
+            assert panel.point_command is None
+            assert box.Placement.Base == start_pose.Base + App.Vector(0, unrelated.y - current_center.y, 0)
+
+            view_styles.set_style(view, "xray")
+            panel.selection_filter.choose("Face")
+            face_index, face = max(enumerate(box.Shape.Faces, 1), key=lambda item: item[1].CenterOfMass.z)
+            Gui.Selection.addSelection(box, f"Face{face_index}")
+            Gui.Snapper.active_snaps = ["Lock", "Midpoint"]
+            click(face.CenterOfMass)
+            edge = face.Edges[0]
+            midpoint = edge.valueAt(edge.getParameterByLength(edge.Length / 2))
+            click(midpoint)
+            assert tool.origin == midpoint
+            click_y()
+            assert panel.point_command.target.names == (f"Face{face_index}",)
+            assert panel.point_command.last_point == midpoint
+            return "Y snapped to the original object by click and another object by drag; face midpoint in X-ray"
+        finally:
+            panel.cancel()
+            Gui.Selection.clearSelection()
+            panel.selection_filter.choose("")
+            view_styles.set_style(view, "standard")
+            Gui.Snapper.active_snaps = previous_snaps
+            document.removeObject(other.Name)
+            document.removeObject(box.Name)
+            document.Assembly.Visibility = visible
+            document.recompute()
+            frame(view.viewAxonometric)
+
+    def face_gizmo_at_visible_pick():
+        tool = Gui.activeWorkbench().cartesian
+        visible = document.Assembly.Visibility
+        block = document.addObject("Part::Feature", "LongBore")
+        block.Shape = Part.makeBox(30, 20, 180).cut(Part.makeCylinder(3, 180, App.Vector(8, 8, 0)))
+        document.Assembly.Visibility = False
+        document.recompute()
+        try:
+            frame(view.viewAxonometric)
+            view_styles.set_style(view, "xray")
+            panel.selection_filter.choose("Face")
+            face_index, face = next((index, face) for index, face in enumerate(block.Shape.Faces, 1)
+                                    if isinstance(face.Surface, Part.Cylinder))
+            element = f"Face{face_index}"
+            u0, u1, v0, v1 = face.ParameterRange
+            picked = face.valueAt((u0 + u1) / 2, v0 + 0.96 * (v1 - v0))
+            camera = view.getCameraNode()
+            eye = picked - view.getViewDirection() * camera.focalDistance.getValue()
+            camera.position.setValue(*tuple(eye))
+            camera.height.setValue(22)
+            view.redraw()
+            wait(100)
+            assert canvas.rect().contains(scene_pixel(view.getPointOnScreen(picked)))
+            assert not canvas.rect().contains(scene_pixel(view.getPointOnScreen(face.CenterOfMass)))
+            Gui.Selection.addSelection(document.Name, block.Name, element, *tuple(picked))
+            wait(100)
+            tool.refresh()
+            assert tool.gizmo.isVisible()
+            _, center, unit, reach, _ = next(s for s in tool.gizmo.segments() if s[0][0] == "X")
+            handle = canvas.mapFromGlobal(tool.gizmo.mapToGlobal(center + unit * (reach - 6))).toPoint()
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, handle)
+            wait(100)
+            assert panel.point_command is not None and panel.point_command.target.names == (element,)
+            base = panel.point_command.last_point
+            assert (base - picked).Length < 1e-4, (base, picked)
+            panel.entry.setText("@2,0,0")
+            panel.submit()
+            assert panel.point_command is None
+            moved = next(face for face in block.Shape.Faces if isinstance(face.Surface, Part.Cylinder))
+            assert abs(moved.CenterOfMass.x - 10) < 1e-6
+            return "Face gizmo appeared at the visible pick and moved the bore along X"
+        finally:
+            panel.cancel()
+            Gui.Selection.clearSelection()
+            panel.selection_filter.choose("")
+            view_styles.set_style(view, "standard")
+            document.removeObject(block.Name)
+            document.Assembly.Visibility = visible
+            document.recompute()
+            frame(view.viewAxonometric)
+
+    def edge_gizmo():
+        tool = Gui.activeWorkbench().cartesian
+        visible = document.Assembly.Visibility
+        previous_snaps = Gui.Snapper.active_snaps[:]
+        block = document.addObject("Part::Feature", "EdgeBlock")
+        block.Shape = Part.makeBox(100, 80, 40)
+        document.Assembly.Visibility = False
+        document.recompute()
+        midpoint = App.Vector(100, 40, 40)
+
+        def start_z():
+            index = next(i for i, edge in enumerate(block.Shape.Edges, 1)
+                         if edge.valueAt(edge.getParameterByLength(edge.Length / 2)) == midpoint)
+            Gui.Selection.addSelection(block, f"Edge{index}")
+            wait(100)
+            tool.refresh()
+            assert tool.gizmo.isVisible() and tool.display_anchor == midpoint
+            assert {segment[0][0] for segment in tool.gizmo.segments()} == {"X", "Z"}
+            _, center, unit, reach, _ = next(s for s in tool.gizmo.segments() if s[0][0] == "Z")
+            handle = canvas.mapFromGlobal(tool.gizmo.mapToGlobal(center + unit * (reach - 6))).toPoint()
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier, handle)
+            wait(100)
+            assert any(face.CenterOfMass.z == 40 for face in panel.point_command.target.world_faces)
+            assert panel.point_command.last_point == midpoint
+
+        try:
+            frame(view.viewAxonometric)
+            view_styles.set_style(view, "xray")
+            panel.selection_filter.choose("Edge")
+            start_z()
+            panel.entry.setText("@0,0,-6")
+            panel.submit()
+            assert panel.point_command is None and block.Shape.isValid()
+            bounds = block.Shape.BoundBox
+            assert bounds.ZMin == 0 and bounds.ZMax == 40
+            assert bounds.XLength == 100 and bounds.YLength == 80
+            assert abs(block.Shape.Volume - 100 * 80 * 37) < 1e-7
+            assert sorted(vertex.Point.z for vertex in block.Shape.Vertexes) == [0, 0, 0, 0, 34, 34, 40, 40]
+
+            block.Shape = Part.makeBox(100, 80, 40)
+            document.recompute()
+            Gui.Snapper.active_snaps = ["Lock", "Midpoint"]
+            start_z()
+            bottom = App.Vector(100, 40, 0)
+            screen = tuple(view.getPointOnScreen(bottom))
+            point = panel.pointer.point(screen)
+            assert panel.pointer.snapped_point == bottom and point == bottom
+            QtTest.QTest.mouseClick(canvas, qt.MouseButton.LeftButton, qt.KeyboardModifier.NoModifier,
+                                    scene_pixel(screen))
+            wait(100)
+            assert panel.point_command is None and block.Shape.isValid() and block.Shape.isClosed()
+            assert len(block.Shape.Faces) == 5 and abs(block.Shape.Volume - 100 * 80 * 20) < 1e-7
+            return "The Z arrow tilted the face, then a midpoint snap collapsed it and left a closed solid"
+        finally:
+            panel.cancel()
+            Gui.Selection.clearSelection()
+            Gui.Snapper.active_snaps = previous_snaps
+            panel.selection_filter.choose("")
+            view_styles.set_style(view, "standard")
+            document.removeObject(block.Name)
+            document.Assembly.Visibility = visible
+            document.recompute()
+            frame(view.viewAxonometric)
+
+    def oblique_edge_gizmo():
+        tool = Gui.activeWorkbench().cartesian
+        visible = document.Assembly.Visibility
+        snaps = Gui.Snapper.active_snaps[:]
+        previous_ortho = ortho_mode.enabled
+        block = document.addObject("Part::Feature", "ObliqueEdge")
+        outline = [App.Vector(x, y, 0) for x, y in ((0, 0), (50, 20), (65, 65), (25, 75), (-15, 35))]
+        top = App.Vector(0, 0, 25)
+        shape = Part.Face(Part.makePolygon([*outline, outline[0]])).extrude(top)
+        start, end = [p + top for p in outline[:2]]
+        midpoint = (start + end) / 2
+        tangent = (end - start) / (end - start).Length
+        index = next(i for i, edge in enumerate(shape.Edges, 1)
+                     if (edge.CenterOfMass - midpoint).Length < 1e-7)
+        document.Assembly.Visibility = False
+        try:
+            Gui.Snapper.active_snaps = []
+            panel.selection_filter.choose("Edge")
+            for enabled in (True, False):
+                block.Shape = shape.copy()
+                document.recompute()
+                frame(view.viewTop)
+                ortho_mode.Activated(enabled)
+                Gui.Selection.addSelection(block, f"Edge{index}")
+                wait(100)
+                tool.refresh()
+                assert tool.gizmo.isVisible() and tool.gizmo.show_origin and tool.edge_axes == ()
+                grip = canvas.mapFromGlobal(tool.gizmo.mapToGlobal(tool.gizmo.center)).toPoint()
+                screen = tuple(view.getPointOnScreen(midpoint + App.Vector(6, -2, 0)))
+                destination = scene_pixel(screen)
+                mouse_button = qt.MouseButton.LeftButton
+                modifiers = qt.KeyboardModifier.NoModifier
+                if enabled:
+                    QtTest.QTest.mouseClick(canvas, mouse_button, modifiers, grip)
+                    pointer = panel.pointer
+                    assert pointer and pointer.command.axis is None
+                    screen = pointer.move_clicks.screen_at(destination)
+                    pointer.hover_move(screen)
+                    delta = pointer.ghost.delta
+                    assert delta.Length > 1 and abs(delta.dot(tangent)) < 1e-7
+                    QtTest.QTest.mouseClick(canvas, mouse_button, modifiers, destination)
+                else:
+                    QtTest.QTest.mousePress(canvas, mouse_button, modifiers, grip)
+                    pointer = panel.pointer
+                    assert pointer and pointer.command.axis is None
+                    event = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, QtCore.QPointF(destination),
+                                              QtCore.QPointF(canvas.mapToGlobal(destination)),
+                                              qt.MouseButton.NoButton, mouse_button, modifiers)
+                    QtWidgets.QApplication.sendEvent(canvas, event)
+                    delta = pointer.ghost.delta
+                    assert delta.Length > 1 and abs(delta.dot(tangent)) > 1
+                    QtTest.QTest.mouseRelease(canvas, mouse_button, modifiers, destination)
+                wait(125)
+                assert panel.point_command is None and block.Shape.isClosed() and block.Shape.isValid()
+                points = [vertex.Point for vertex in block.Shape.Vertexes]
+                moved = (start, end)
+                for vertex in shape.Vertexes:
+                    expected = vertex.Point
+                    if any((expected - p).Length < 1e-7 for p in moved):
+                        expected += delta
+                    assert any((actual - expected).Length < 1e-6 for actual in points)
+            return "Edge with no compatible world axis moved via a perpendicular click and a free drag"
+        finally:
+            panel.cancel()
+            Gui.Selection.clearSelection()
+            Gui.Snapper.active_snaps = snaps
+            ortho_mode.Activated(previous_ortho)
+            panel.selection_filter.choose("")
+            document.removeObject(block.Name)
+            document.Assembly.Visibility = visible
+            document.recompute()
+            frame(view.viewAxonometric)
 
     def cycling():
         panel.selection_filter.choose("Face")
@@ -292,9 +757,13 @@ def check_viewport(document, record):
             snapper.lastObj, snapper.lastObjSubelements = [], []
         return "native intersection and perpendicular on a placed Bucket edge"
 
-    for label, func in (("orbit", orbit), ("pan_zoom", pan_zoom), ("view_styles", styles),
-                        ("grid_ortho", grid_ortho), ("selection_axes", selection),
-                        ("selection_cycling", cycling), ("object_snaps", snaps),
+    for label, func in (("orbit", orbit), ("orbit_at_cursor", orbit_at_cursor), ("pan_zoom", pan_zoom),
+                        ("view_styles", styles), ("presspull_icon", presspull_icon),
+                        ("grid_ortho", grid_ortho), ("selection_toolbar", selection_toolbar),
+                        ("delete_face_shortcut", delete_face_shortcut),
+                        ("selection_axes", selection), ("gizmo_origin", gizmo_origin),
+                        ("face_gizmo_at_visible_pick", face_gizmo_at_visible_pick), ("edge_gizmo", edge_gizmo),
+                        ("oblique_edge_gizmo", oblique_edge_gizmo), ("selection_cycling", cycling), ("object_snaps", snaps),
                         ("perpendicular_tracking", native_references), ("draft_intersection", intersection)):
         try:
             result = func()

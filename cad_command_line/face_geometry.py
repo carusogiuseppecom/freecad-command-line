@@ -103,13 +103,16 @@ def _pocket(solid, selected):
                    for side in sides):
             continue
         through = _has_opening(solid, end)
-        if through or any(_same_patch(f, end) for f in solid.Faces if f.findPlane() is not None):
-            return tool, patch, end, through, inward
+        if through:
+            return tool, patch, end, through, inward, walls
+        floor = next((f for f in solid.Faces if f.findPlane() is not None and _same_patch(f, end)), None)
+        if floor is not None:
+            return tool, patch, end, through, inward, [*walls, floor]
     raise ValueError("Per traslare un foro o una cava scegli le pareti di un’unica apertura prismatica.")
 
 
 def _move_pocket(solid, selected, delta):
-    tool, patch, end, through, inward = _pocket(solid, selected)
+    tool, patch, end, through, inward, _ = _pocket(solid, selected)
     if abs(delta.dot(inward)) > TOLERANCE:
         raise ValueError("Scegli una direzione nel piano di apertura del foro o della cava.")
     volume = tool.Volume
@@ -132,16 +135,92 @@ def _move_pocket(solid, selected, delta):
     return result
 
 
-def move_faces(shape, face_names, delta):
-    """Return edited geometry. Face names refer to this shape, including its placement."""
+def _named_faces(shape, face_names):
     names = tuple(dict.fromkeys(face_names))
     if not names or not all(re.fullmatch(r"Face[1-9][0-9]*", name)
                             and int(name[4:]) <= len(shape.Faces) for name in names):
         raise ValueError("Seleziona almeno una faccia valida.")
+    return [shape.getElement(name) for name in names]
+
+
+def _without_features(solid, faces):
+    def attempt(removal):
+        try:
+            result = solid.defeaturing(removal)
+        except Part.OCCError:
+            return None
+        pieces = result.Solids
+        if len(pieces) != 1 or len(result.Faces) != len(pieces[0].Faces):
+            return None
+        edited, = pieces
+        if edited.isEqual(solid) or not edited.isClosed() or not edited.isValid() or edited.Volume <= 0:
+            return None
+        if any(survivor.isSame(face) or _same_patch(survivor, face) for face in removal for survivor in edited.Faces):
+            return None
+        return edited
+
+    edited = attempt(faces)
+    if edited is not None:
+        return edited
+    # A blind opening can require its floor and all its walls in the same edit.
+    expanded = list(faces)
+    for face in faces:
+        try:
+            _, _, _, _, _, pocket_faces = _pocket(solid, [face])
+        except (ValueError, Part.OCCError):
+            continue
+        for boundary in pocket_faces:
+            if not any(boundary.isSame(original) for original in expanded):
+                expanded.append(boundary)
+    if len(expanded) > len(faces):
+        edited = attempt(expanded)
+        if edited is not None:
+            return edited
+    raise ValueError("Le facce selezionate non possono essere eliminate mantenendo il solido chiuso.")
+
+
+def delete_faces(shape, face_names):
+    """Remove a solid's selected features or strip faces from an open shell."""
+    faces = _named_faces(shape, face_names)
+    if len(faces) == len(shape.Faces):
+        raise ValueError("Lascia almeno una faccia dell’oggetto.")
+    by_solid = []
+    surface_faces = []
+    for face in faces:
+        owners = shape.ancestorsOfType(face, Part.Solid)
+        if not owners:
+            surface_faces.append(face)
+            continue
+        if len(owners) != 1:
+            raise ValueError("La faccia selezionata è condivisa da più solidi.")
+        owner, = owners
+        for solid, selected in by_solid:
+            if solid.isSame(owner):
+                selected.append(face)
+                break
+        else:
+            by_solid.append((owner, [face]))
+    if shape.ShapeType == "Solid":
+        return _without_features(shape, faces)
+    try:
+        result = shape
+        if by_solid:
+            result = result.replaceShape([(solid, _without_features(solid, selected)) for solid, selected in by_solid])
+        if surface_faces:
+            result = result.removeShape(surface_faces)
+        if result.isNull() or not result.Faces or not result.isValid() or len(result.Solids) != len(shape.Solids):
+            raise ValueError("Impossibile eliminare le facce conservando il resto dell’oggetto.")
+        return result
+    except Part.OCCError as error:
+        raise ValueError("FreeCAD non può ricostruire la forma dopo l’eliminazione delle facce.") from error
+
+
+def move_faces(shape, face_names, delta):
+    """Return edited geometry. Face names refer to this shape, including its placement."""
+    faces = _named_faces(shape, face_names)
     if not math.isfinite(delta.Length) or delta.Length <= TOLERANCE:
         raise ValueError("Inserisci uno spostamento diverso da zero.")
     try:
-        faces = [shape.getElement(name) for name in names]
         owners = [shape.ancestorsOfType(face, Part.Solid) for face in faces]
         if any(len(row) != 1 for row in owners) or not all(row[0].isSame(owners[0][0]) for row in owners):
             raise ValueError("Seleziona facce appartenenti a un unico solido.")
